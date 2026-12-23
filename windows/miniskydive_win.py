@@ -385,6 +385,9 @@ class MiniSkydiveWindowsClient:
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._last_request = ""
+        self._pending_request = ""
+        self._restore_after_drop = False
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
         self.net_loop: asyncio.AbstractEventLoop | None = None
         self._live_state_event: asyncio.Event | None = None
@@ -590,17 +593,47 @@ class MiniSkydiveWindowsClient:
             return False
         return True
 
+    def _remember_request(self, text):
+        self._pending_request = self._last_request = text
+
+    def _recall_request(self, automatic=False):
+        text = self._pending_request if automatic else self._last_request
+        if not text:
+            return
+        ui = self.companion
+        if self.entry.get() or (ui and ui.ime.pending):
+            self._show_caption("Đã giữ bản nháp. Xóa nội dung trước khi gọi lại yêu cầu.")
+            return
+        self.entry.insert(0, text)
+        if ui:
+            ui._modified()
+            if not automatic:
+                ui.edit()
+        if automatic:
+            self._show_caption("Đã kết nối lại. Kiểm tra yêu cầu và tiến độ trước khi nhấn Enter.")
+
+    def _connection_ready(self):
+        if self._restore_after_drop:
+            self._restore_after_drop = False
+            if self._pending_request:
+                self._recall_request(automatic=True)
+                self._pending_request = ""
+            else:
+                self._show_caption("Đã kết nối lại. Nhấn Enter để gửi nếu còn bản nháp.")
+
     def _on_submit_text(self, _event: Any = None) -> bool:
         txt = self.entry.get().strip()
         if not txt:
             return False
         if self._post_net("json", {"type": "input.text.append", "data": {"text": txt}}):
+            self._remember_request(txt)
             self.entry.delete(0, "end")
             return True
-        self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
+        self._show_caption("Chưa gửi. Mini đang kết nối lại và giữ nguyên nội dung.")
         return False
 
     def _on_stop_clicked(self) -> None:
+        self._pending_request = ""
         self.clear_ink(transient_only=True)
         if self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}}):
             _trace_ui("stop requested")
@@ -1031,7 +1064,14 @@ class MiniSkydiveWindowsClient:
                 kind, payload = self.ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if kind == "finished":
+            if kind == "disconnected":
+                self._restore_after_drop = True
+            elif kind == "connected":
+                self._connection_ready()
+            elif kind == "physical_stop":
+                self._pending_request = ""
+            elif kind == "finished":
+                self._pending_request = ""
                 self.task_active = False
                 if self.companion:
                     self.companion.refresh()
@@ -1049,6 +1089,8 @@ class MiniSkydiveWindowsClient:
                 self._apply_ink(payload)
             elif kind == "transcript":
                 text, final = payload
+                if final:
+                    self._remember_request(text)
                 if self.companion:
                     self.companion.caption(text,partial=not final,transcript=True)
                 else:
@@ -1180,6 +1222,8 @@ class MiniSkydiveWindowsClient:
 
         def pressed(double):
             if outgoing is self.out_queue and not self.stop_flag.is_set():
+                if hasattr(self, "ui_queue"):
+                    self.ui_queue.put(("physical_stop", None))
                 outgoing.put_nowait(("json", {"type": "input.physical_esc", "data": {"double": double}}))
 
         monitor = GlobalEscMonitor(asyncio.get_running_loop(), pressed)
@@ -1190,6 +1234,7 @@ class MiniSkydiveWindowsClient:
 
         _ensure_loopback_no_proxy()
         self.net_loop = asyncio.get_running_loop()
+        delay = 1.5
         self._live_state_event = asyncio.Event()
         seq = 0
         t0 = time.monotonic()
@@ -1199,13 +1244,14 @@ class MiniSkydiveWindowsClient:
             try:
                 await asyncio.to_thread(self._hydrate_saved_settings_to_backend)
                 await asyncio.to_thread(self._sync_runtime_config_from_backend)
-                async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024) as ws:
+                async with websockets.connect(self.ws_url, max_size=24 * 1024 * 1024,
+                                              open_timeout=5, close_timeout=2,
+                                              ping_interval=8, ping_timeout=8) as ws:
                     out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
                     escape_monitor = self._start_escape_monitor(out_queue)
                     capabilities = ["fresh_frame", "virtual_cursor", "local_picker"]
                     if escape_monitor is not None:
                         capabilities.append("physical_esc")
-                    self.ui_queue.put(("status", "Listening" if self.live_on else "Paused"))
                     await ws.send(json.dumps({
                         "type": "session.create",
                         "id": "win_init",
@@ -1234,8 +1280,14 @@ class MiniSkydiveWindowsClient:
                         await ws.send(json.dumps({"type": "live.start", "id": "win_live", "ts": 0.0, "data": {}}))
                     else:
                         await ws.send(json.dumps({"type": "live.stop", "id": "win_live_stop", "ts": 0.0, "data": {}}))
-                    # Keep pending input scoped to this socket.
-                    self.out_queue = out_queue
+                    # Don't accept commands until the backend confirms a new session.
+                    ready = asyncio.Event()
+
+                    async def watch_session():
+                        try:
+                            await asyncio.wait_for(ready.wait(), 8)
+                        except asyncio.TimeoutError:
+                            await ws.close(code=1011, reason="session handshake timeout")
 
                     latest_sent_frame: dict[str, ScreenFrame | None] = {"frame": None}
 
@@ -1389,6 +1441,7 @@ class MiniSkydiveWindowsClient:
 
                     tasks = [
                         asyncio.create_task(sender_loop()),
+                        asyncio.create_task(watch_session()),
                         asyncio.create_task(screen_loop()),
                         asyncio.create_task(mic_loop()),
                     ]
@@ -1401,6 +1454,11 @@ class MiniSkydiveWindowsClient:
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                                ready.set()
+                                delay = 1.5
+                                self.out_queue = out_queue
+                                self.ui_queue.put(("status", "Listening" if self.live_on else "Paused"))
+                                self.ui_queue.put(("connected", None))
                             elif etype in ("local.results", "local.progress", "local.dismiss"):
                                 self.ui_queue.put((etype, d))
                             elif etype == "task.outcome":
@@ -1506,8 +1564,10 @@ class MiniSkydiveWindowsClient:
                     escape_monitor.stop()
             if not self.stop_flag.is_set():
                 self.ui_queue.put(("local.dismiss", {}))
+                self.ui_queue.put(("disconnected", None))
                 self.ui_queue.put(("status", "Reconnecting"))
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(delay)
+                delay = min(8.0, delay * 2)
 
     def run(self) -> None:
         net_thread = threading.Thread(target=lambda: asyncio.run(self._network_main()), daemon=True)

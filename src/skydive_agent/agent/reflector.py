@@ -114,6 +114,11 @@ class PostActionReflector:
         else:
             bounds_note = ""
         loop_block = f"\nWARNING: {loop_note}\n" if loop_note else "\n"
+        # Only use the reasoning route for substantive work or recovery.
+        steps = sum(r.command.verb not in ("say", "done", "noop", "wait") for r in action_results)
+        deep = bool(loop_note or steps >= 2 or not action_results or any(
+            not r.ok or r.command.verb == "escalate" for r in action_results
+        ))
         reflect_prompt = (
             f"[MODE: LOW_THINK_REFLECT]\n"
             f"Timestamp: {format_ts()}\n"
@@ -134,6 +139,7 @@ class PostActionReflector:
             frame=post_action_frame,
             extra_frames=None,
             tag_prefix=f"reflect_step_{step}",
+            deep=deep,
         )
 
     async def evaluate_with_recall(
@@ -241,6 +247,7 @@ class PostActionReflector:
         frame: ScreenFrame | None,
         extra_frames: list[ScreenFrame] | None,
         tag_prefix: str,
+        deep: bool = True,
     ) -> ReflectionReport:
         # Append directly onto the shared multi-turn memory -> 100% prefix hit with the preceding call!
         evicted = memory.append_user(
@@ -251,7 +258,8 @@ class PostActionReflector:
         )
         messages = memory.messages()
         try:
-            res: LLMCallResult = await self.llm.reflect_low_thinking(messages)
+            planner = getattr(self.llm, "reflect_deep", None) if deep else None
+            res: LLMCallResult = await (planner or self.llm.reflect_low_thinking)(messages)
         except BaseException:
             # Preserve strict alternation, JSON protocol consistency, and 100% KV-cache prefix alignment on cancel
             interrupted_json = json.dumps(

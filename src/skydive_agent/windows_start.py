@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -59,6 +60,43 @@ def wait_ready(port, proc, timeout=60.0):
     raise RuntimeError(f"Sau {timeout:g}s vẫn chưa đọc được cấu hình tại {url}.")
 
 
+def _guard_console():
+    # Drag-select in classic cmd can block synchronous writes from both children.
+    if sys.platform != "win32":
+        return
+    import atexit
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    handle = ctypes.c_void_p(kernel.GetStdHandle(-10))
+    mode = ctypes.c_uint()
+    if kernel.GetConsoleMode(handle, ctypes.byref(mode)) and mode.value & 0x40:
+        if kernel.SetConsoleMode(handle, (mode.value | 0x80) & ~0x40):
+            atexit.register(kernel.SetConsoleMode, handle, mode.value | 0x80)
+
+
+def _watch_brain(stop, proc, port, command):
+    attempts = 0
+    while not stop.wait(1):
+        if proc.poll() is None:
+            continue
+        if attempts >= 3 or stop.wait(2 ** attempts):
+            return
+        attempts += 1
+        try:
+            if choose_port(str(port))[1] or stop.is_set():
+                return
+            print(f"[MiniSkydive] Restarting Brain ({attempts}/3)", flush=True)
+            proc = subprocess.Popen(command)
+        except OSError as exc:
+            print(f"[MiniSkydive] Restart failed: {exc}", file=sys.stderr)
+            continue
+        if stop.is_set() and proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=5)
+            return
+
+
 def launch():
     requested = os.getenv("PORT_BRAIN", "").strip()
     port, existing = choose_port(requested)
@@ -67,6 +105,7 @@ def launch():
     if not existing:
         command = [sys.executable, "-m", "skydive_agent.cli", "serve", "--config", "config.toml",
                    "--target", "windows", "--live", "--port", str(port)]
+        brain_command = command
         proc = subprocess.Popen(command)
     try:
         wait_ready(port, proc)
@@ -80,13 +119,23 @@ def launch():
     command = [sys.executable, "windows/miniskydive_win.py", "--url", f"ws://{_HOST}:{port}/v1/session"]
     if not requested:
         command.append("--owns-backend")
-    return subprocess.call(command)
+    if requested or proc is None:
+        return subprocess.call(command)
+    stop = threading.Event()
+    watcher = threading.Thread(target=_watch_brain, args=(stop, proc, port, brain_command))
+    watcher.start()
+    try:
+        return subprocess.call(command)
+    finally:
+        stop.set()
+        watcher.join()
 
 
 if __name__ == "__main__":
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     try:
+        _guard_console()
         sys.exit(launch())
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"[ERR] {exc}", file=sys.stderr)

@@ -59,7 +59,13 @@ def match_windows_launch(text: str) -> ActionCommand | None:
         r"(giai|choi|dien|goi y|solve|play|hint)(?: giup (?:minh|toi))? "
         r"(?:(?:game|ban|tro choi) )?su\s*do\s*ku"
         r"(?: (?:nay|tren man hinh|dang mo|hien tai))?"
-        r"(?: (mot o|1 o|mot buoc|1 buoc|tiep))?(?: (?:giup minh|giup toi|nhe|di))?", plain)
+        r"(?: (mot o|1 o|mot buoc|1 buoc|tiep))?"
+        r"(?: (?:giup minh|giup toi))?"
+        # Only accept explicit continuation modifiers. Never strip a general
+        # negation such as 'khong bam' or 'khong dien'.
+        r"(?:,? (?:khong (?:ngat(?: quang)?|gian doan|dung(?: lai)?|nghi)"
+        r"|lien tuc|mot mach|den (?:khi xong|het)|cho den khi xong|het ban))?"
+        r"(?: (?:nhe|di))?", plain)
     if sudoku:
         mode = ("hint" if sudoku[1] in ("goi y", "hint") else
                 "step" if sudoku[2] and sudoku[2] != "tiep" else "solve")

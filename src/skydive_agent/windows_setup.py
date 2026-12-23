@@ -152,7 +152,7 @@ def setup_dialog(parent=None):
 
     label(pane, "MINISKYDIVE   /   WINDOWS", 12, cyan, True).pack(anchor="w")
     label(pane, "Kết nối trợ lý" if first else "Quản lý khóa API", 25, fg, True).pack(anchor="w", pady=(px(3),0))
-    label(pane, "Nhập ít nhất một khóa AI. Khi gặp giới hạn, ứng dụng sẽ thử\nAgnes AI → Gemini → xKiro và bỏ qua dịch vụ chưa có khóa." if first else
+    label(pane, "Nhập ít nhất một khóa AI. Mini ưu tiên Agnes để thao tác nhanh,\nGemini để lập kế hoạch và xKiro để dự phòng." if first else
           "Để trống để giữ khóa cũ. Đánh dấu Xóa để gỡ khóa đã lưu.\nKhóa mới chỉ được kiểm tra khi sử dụng dịch vụ.").pack(anchor="w", pady=(px(3),px(4)))
     fields, remove = {}, {}
     for n, name in enumerate(PROVIDERS):

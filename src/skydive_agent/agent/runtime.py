@@ -1286,6 +1286,17 @@ class SkyDiveRuntime:
                 if screen_arrow:
                     # Earlier tasks may contain screenshots of unrelated windows.
                     action_messages = [action_messages[0], action_messages[-1]]
+                if (step == 1 and not screen_arrow and not proactive_watch
+                        and getattr(self.llm, "enabled", False) and hasattr(self.llm, "reflect_deep")
+                        and action_messages and isinstance(action_messages[0].get("content"), str)
+                        and action_messages[0].get("role") == "system"):
+                    # Request a planning handoff in the existing first call, without
+                    # persisting a routing hint or spending a classification request.
+                    hint = ('\nIf this new goal needs complex reasoning, several dependent '
+                            'milestones or uncertain choices, emit only escalate "brief reason" '
+                            'before acting. Handle simple tasks directly.')
+                    action_messages = [dict(action_messages[0], content=action_messages[0]["content"]+hint),
+                                       *action_messages[1:]]
                 parser = LineActionParser()
                 raw_chunks: list[str] = []
                 step_results: list[ActionResult] = []
@@ -1588,6 +1599,8 @@ class SkyDiveRuntime:
                 fast_stopped = (
                     (not step_results)
                     or fast_emitted_done
+                    or (getattr(self.llm, "enabled", False) and hasattr(self.llm, "reflect_deep")
+                        and any(not r.ok for r in step_results))
                     or fast_escalated
                     or (not had_gui_action)
                     or repeated_same_action

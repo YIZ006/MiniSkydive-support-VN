@@ -1440,7 +1440,7 @@ def test_offline_enter_keeps_input_without_queuing_it():
     client._on_submit_text()
     client.entry.delete.assert_not_called()
     client.net_loop.call_soon_threadsafe.assert_not_called()
-    assert "Not sent" in client._show_caption.call_args.args[0]
+    assert "Chưa gửi" in client._show_caption.call_args.args[0]
 
 
 def test_cross_thread_send_is_bound_to_its_original_connection_queue():

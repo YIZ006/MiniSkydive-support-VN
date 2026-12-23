@@ -81,19 +81,20 @@ class ProviderRouter:
             ],
         }
 
-    def _routes(self, messages: Messages):
+    def _routes(self, messages: Messages, *, deep=False):
         if not self.enabled:
             yield "Custom", self.base, messages
             return
-        for name in ORDER:
+        for name in (("Gemini", "Agnes", "xKiro") if deep else ORDER):
             if self.limits.wait(name):
                 continue
             key = self._key(name)
             if not key:
                 continue
             url, model = {
-                "Agnes": (AGNES, os.getenv("SKYDIVE_AGNES_MODEL") or "agnes-2.5-flash"),
-                "Gemini": (GEMINI, self.base.cfg.model),
+                "Agnes": (AGNES, os.getenv("SKYDIVE_AGNES_MODEL") or "agnes-3.0-flash"),
+                "Gemini": (GEMINI, (os.getenv("SKYDIVE_PLANNER_MODEL") or "gemini-helium")
+                           if deep else self.base.cfg.model),
                 "xKiro": (XKIRO, os.getenv("SKYDIVE_XKIRO_MODEL") or "qwen/qwen3.8-omni-flash:free"),
             }[name]
             # Snapshot a single provider's credentials. Never mutate the base settings,
@@ -137,9 +138,9 @@ class ProviderRouter:
                     raise
         raise self._unavailable()
 
-    async def _call(self, method: str, messages: Messages):
+    async def _call(self, method: str, messages: Messages, *, deep=False):
         self.last_usage = {}
-        for name, client, payload in self._routes(messages):
+        for name, client, payload in self._routes(messages, deep=deep):
             try:
                 result = await getattr(client, method)(payload)
                 self.last_usage = client.last_usage
@@ -148,12 +149,21 @@ class ProviderRouter:
                 if name == "Custom":
                     raise
                 self.limits.pause(name, exc.seconds)
+            except RuntimeError as exc:
+                # A retired or unavailable planner model must not stall the task.
+                if not (deep and name == "Gemini" and str(exc).startswith(
+                        ("Reflection LLM HTTP 404:", "Reflection LLM HTTP 503:"))):
+                    raise
+                print("[AI] Planner unavailable, using fallback", flush=True)
         raise self._unavailable()
 
     async def classify_turn(self, messages: Messages) -> str:
         # Share rate limits and HTTP pool, preserve active stream metrics.
         router = self.for_session(self.base.session_id + "-intent")
         return await router._call("classify_turn", messages)
+
+    async def reflect_deep(self, messages: Messages) -> LLMCallResult:
+        return await self._call("reflect_low_thinking", messages, deep=True)
 
     async def reflect_low_thinking(self, messages: Messages) -> LLMCallResult:
         return await self._call("reflect_low_thinking", messages)

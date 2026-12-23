@@ -286,6 +286,8 @@ class FloatingCompanion:
         c = self.client
         menu = c.tk.Menu(self.root, tearoff=False, font=self.font)
         menu.add_command(label="Nhập yêu cầu", command=self.edit)
+        menu.add_command(label="Gọi lại yêu cầu gần nhất", command=c._recall_request,
+                         state="normal" if c._last_request else "disabled")
         menu.add_command(label="Mở rộng" if self.compact else "Thu gọn",
                          command=self.edit if self.compact else self.collapse)
         menu.add_command(label="Tắt mic" if c.live_on else "Bật mic",

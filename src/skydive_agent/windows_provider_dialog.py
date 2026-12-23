@@ -192,7 +192,7 @@ def show_settings(client, win, config, device, online, standalone):
         if hint:
             label(parent, hint, 13, wraplength=px(566)).pack(anchor="w", pady=(px(5), 0))
 
-    section(ai, "Agnes AI   →   Gemini   →   xKiro" if route.get("enabled") else "Dịch vụ AI",
+    section(ai, "Nhanh: Agnes  ·  Suy luận: Gemini  ·  Dự phòng: xKiro" if route.get("enabled") else "Dịch vụ AI",
             "Khi gặp giới hạn, Mini có thể gửi yêu cầu và ảnh cho dịch vụ tiếp theo. Để trống để giữ khóa cũ."
             if route.get("enabled") else "Đang dùng cấu hình riêng. Xem kết nối trong Nâng cao. Để trống để giữ khóa cũ.")
     titles = {}

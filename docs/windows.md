@@ -4,7 +4,7 @@
 
 1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.2.0-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
 2. Đóng phiên MiniSkydive cũ sau khi lưu công việc. Chạy MSI và mở **MiniSkydive VN** trong Start. Python và dịch vụ nội bộ đã đi kèm. Máy cần có mạng để gọi AI.
-3. Nhập ít nhất một khóa AI rồi chọn **Lưu và mở**. Khi gặp giới hạn HTTP 429, ứng dụng thử theo thứ tự Agnes AI → Gemini → xKiro và bỏ qua dịch vụ thiếu khóa. Cửa sổ chỉ kiểm tra định dạng. Dịch vụ xác thực khi nhận yêu cầu.
+3. Nhập ít nhất một khóa AI rồi chọn **Lưu và mở**. Ứng dụng bỏ qua dịch vụ chưa có khóa. Cửa sổ chỉ kiểm tra định dạng. Dịch vụ xác thực khi nhận yêu cầu.
 4. Mic mặc định tắt. Thêm khóa **Deepgram** để nói tiếng Việt với Nova-3. Có thể gõ ngay khi chưa có khóa Deepgram. Nhấp phải thanh nổi và chọn **Cài đặt** → **Khóa AI** hoặc **Giọng nói** để thay đổi khóa. Để trống các ô khóa để giữ nguyên.
 5. Gõ lệnh rồi nhấn Enter. Nút vuông dừng tác vụ. “Mở YouTube” mở trang web. “Mở YouTube xem piano” chuyển cả yêu cầu cho AI. Dùng “Mở app YouTube” nếu muốn tìm ứng dụng đã cài.
 
@@ -12,15 +12,55 @@ Khi bạn giao việc, AI có thể nhận ảnh màn hình, nội dung lệnh v
 
 Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydive-VN\profile.dpapi` và lịch sử trong thư mục `runs` bên cạnh. Bản cài dùng hồ sơ riêng, giữ nguyên cấu hình của bản chạy từ mã nguồn. Gỡ trong Windows Settings → Apps. Hồ sơ và lịch sử vẫn còn sau khi gỡ. Nếu muốn xóa hẳn, đóng ứng dụng và xóa thư mục `%LOCALAPPDATA%\MiniSkydive-VN` sau khi sao lưu dữ liệu cần giữ.
 
+## Chọn model tự động trong bản mã nguồn Windows
+
+Khi chạy `windows\start_windows.bat` với định tuyến tự động, Mini mặc định dùng `agnes-3.0-flash` để thao tác nhanh, phân loại lời nói chen ngang và kiểm tra đơn giản. Agnes có thể yêu cầu lập kế hoạch trước khi thao tác. Khi được yêu cầu lập kế hoạch, gặp lỗi, lặp thao tác hoặc cần kiểm tra một chuỗi nhiều bước, Mini ưu tiên `gemini-helium`. Cả hai dịch vụ có thể nhận lịch sử tác vụ và ảnh màn hình. Chỉ dùng khóa và dịch vụ bạn chấp nhận chia sẻ dữ liệu.
+
+Khi gặp HTTP 429 trước khi phát thao tác, luồng nhanh thử Agnes → Gemini theo cấu hình → xKiro. Luồng lập kế hoạch thử Helium → Agnes → xKiro. Mini không phát lại thao tác đã bắt đầu. Có thể đổi model bằng biến môi trường `SKYDIVE_AGNES_MODEL` và `SKYDIVE_PLANNER_MODEL`. Máy chủ tùy chỉnh giữ nguyên cách hoạt động.
+
 ## Sudoku trên màn hình
 
-Mở một bàn Sudoku 9×9 tiêu chuẩn trên màn hình chính. Để cả 10 đường kẻ mỗi chiều hiện rõ và tắt ghi chú bút chì. Phóng to nếu số nhỏ. Giữ cửa sổ game ở phía trước. Game cần hỗ trợ chọn ô bằng chuột và nhập số từ bàn phím.
+Mở một bàn Sudoku 9×9 tiêu chuẩn trên màn hình chính. Để cả 10 đường kẻ mỗi chiều hiện rõ và tắt ghi chú bút chì. Phóng to nếu số nhỏ. Giữ cửa sổ game ở phía trước và để con trỏ ngoài bàn khi bắt đầu.
 
-- **Gợi ý Sudoku** chỉ đọc vị trí và số của ô trống đầu tiên.
+Trên Sudoku.com, chọn Classic và để hiện đủ cụm phím 1–9 dạng 3×3 bên phải. Mini kiểm tra hình dạng và chữ số trước khi bấm, rồi chờ hiệu ứng hoàn tất hàng, cột hoặc khối. Khi không nhận ra cụm phím, Mini dùng bàn phím Windows như trước. Mini giữ nguyên bộ gõ và trạng thái Num Lock.
+
+- **Gợi ý Sudoku** nêu ô, số và lý do, không di chuyển chuột hay gửi phím.
 - **Giải Sudoku một ô** điền một số rồi dừng.
 - **Giải Sudoku** điền lần lượt các ô trống và kiểm tra lại từng nước. Nhấn Esc hoặc nút dừng để ngắt.
 
-Ba lệnh trên dùng ảnh màn hình gốc và bộ giải cục bộ. Mini chỉ nhập khi đọc được một bàn có đúng một nghiệm. Nếu bàn bị che, đổi cửa sổ, số không hiện như dự kiến hoặc game mở hộp thoại chiến thắng, Mini dừng và có thể chưa xác nhận được ô cuối. Bàn biến thể, ô có ghi chú nhỏ, bàn chỉ dùng nút số trên trang hoặc phông cách điệu chưa được hỗ trợ.
+Ba lệnh trên dùng ảnh màn hình gốc và bộ giải cục bộ. Mini chỉ nhập khi đọc được một bàn có đúng một nghiệm. Nếu bàn bị che, đổi cửa sổ, số không hiện như dự kiến hoặc game mở hộp thoại chiến thắng, Mini dừng và có thể chưa xác nhận được ô cuối. Bàn biến thể, ô có ghi chú nhỏ, bố cục phím khác và phông cách điệu có thể không được nhận diện.
+
+### Bản mã nguồn và kiểm thử Sudoku cục bộ
+
+Chạy `windows\start_windows.bat` từ mã nguồn đã cập nhật. Khi còn ván đang chơi, có thể dùng riêng **Gợi ý Sudoku**. Muốn tiếp tục sau khi dừng, kiểm tra và để rõ bàn rồi gửi **Giải Sudoku tiếp**. Mini đọc lại từ đầu và coi mọi số đã có là cố định. Nếu có số trùng, nét quá mờ, không có nghiệm hoặc nhiều nghiệm, Mini yêu cầu kiểm tra lại và kết thúc lượt hiện tại.
+
+Mini so khớp hình dạng chữ số với phông trên máy, kiểm tra độ tương phản và chênh lệch giữa hai ứng viên có điểm cao nhất. Điểm tương đồng không phải xác suất đã hiệu chuẩn. Bộ giải loại số theo hàng, cột và khối, ưu tiên ô còn một ứng viên rồi tìm số chỉ có một vị trí. Khi cần, Mini thử ô ít ứng viên nhất (MRV), quay lui và tìm đến nghiệm thứ hai để phát hiện đề không duy nhất. Mini kiểm tra cả 27 nhóm và các số ban đầu trước khi gửi bất kỳ thao tác nào. Không có bước huấn luyện hay cập nhật trọng số mô hình.
+
+Từ thư mục dự án, dùng môi trường Python hiện có để chạy các lệnh sau.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider tests/test_sudoku.py tests/test_sudoku_pipeline.py
+.\.venv\Scripts\python.exe -B tests/benchmark_sudoku.py
+.\.venv\Scripts\python.exe -B tests/benchmark_sudoku.py --regression
+.\.venv\Scripts\python.exe -B tests/benchmark_sudoku.py --holdout --export dist/sudoku-fixtures
+```
+
+Bộ đo mặc định dùng 20 tình huống phát triển. Cờ `--holdout` dùng 60 tình huống với seed khác và kiểm tra dấu vân tay của đề. Cờ `--export` tùy chọn ghi ảnh PNG và dữ liệu JSON. Ba nhóm hợp lệ nhắm tới 48, 34 và 24 số cho sẵn, có thể dừng xóa sớm để giữ nghiệm duy nhất. Đây là phân nhóm theo mật độ số, không tương đương cấp độ của một trang web. Các trường hợp còn lại gồm trùng số, vô nghiệm, nhiều nghiệm và ô bị che. Đề và đáp án tham chiếu do bộ sinh độc lập tạo ra.
+
+Bộ đo chạy từ ảnh đến lệnh nhập trên bàn mô phỏng trong bộ nhớ. Không chụp desktop, không gửi phím thật, bỏ qua thời gian chờ giao diện. Thời gian đọc gồm tìm lưới và đọc 81 ô. Thời gian giải đo riêng từ đề chuẩn. Thời gian cả ván gồm tạo lại các khung hình, kiểm tra tọa độ, ô trống và phản hồi. Mỗi dòng kết quả là tổng tích lũy. Kết quả phụ thuộc phông máy và CPU. Khi điều chỉnh thuật toán dựa trên kết quả đã xem, hãy dành một tập mới để đánh giá độc lập.
+
+### Kết quả đo trên Windows 11, Python 3.12.4, Pillow 13.0.0 và NumPy 2.5.5
+
+Tập đầu (seed 98514373) có một ca dừng khi đổi màu ô trên ảnh JPEG. Mini đã hoàn thành 35/36 ván hợp lệ trước khi sửa. Tập này được chuyển thành `--regression` và khi chạy lại đã đạt 36/36 ván với 0 lỗi trong 1.640 lượt nhập mô phỏng. Sau khi sửa, tập độc lập `--holdout` dùng seed 712559103, cùng bộ sinh và phông chữ nhưng khác đề, vị trí và kích thước. Kết quả đo một lượt trên máy thử như sau.
+
+| Phép đo | Kết quả | Trung vị | P95 |
+| --- | --- | --- | --- |
+| Tìm lưới và đọc đúng cả 81 ô trên ảnh rõ | 54/54 ảnh, 2.054/2.054 số cho sẵn | 31,53 ms | 79,35 ms |
+| Giải và đối chiếu nghiệm với bộ sinh độc lập | 36/36 | 0,78 ms | 2,70 ms |
+| Hoàn thành qua giao diện mô phỏng dùng phím Windows | 36/36, 0 lỗi trong 1.636 lượt nhập | 1,405 s | 1,924 s |
+| Dừng trước khi bấm với đề trùng, vô nghiệm, nhiều nghiệm hoặc bị che | 24/24, mỗi loại 6 ca | — | — |
+
+Trong 36 đề hợp lệ, 16 đề dùng bước tìm vị trí duy nhất và 7 đề cần phân nhánh. Những số liệu này không đo thời gian thao tác trên trình duyệt thật. Bộ thử không đánh giá Killer, ảnh chụp nghiêng, màn hình phụ hoặc phản hồi của bộ gõ thực tế.
 
 ## Nhận tiếng Việt trực tiếp
 

@@ -23,7 +23,7 @@ from skydive_agent.config import load_config
 from skydive_agent.types import ReflectionDecision
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = "agnes-2.5-flash"
+MODEL = "agnes-3.0-flash"
 
 
 def trial_config(key, folder):

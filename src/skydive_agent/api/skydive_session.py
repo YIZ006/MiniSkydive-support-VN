@@ -369,11 +369,15 @@ class _SkydiveWireExecutor:
             session = self._session
             if session.mode != "drive" or not session.drive_consent or session._resolved_target() != "windows":
                 return ActionResult(command=cmd, ok=True, simulated=True)
-            from ..actions.sudoku import play
+            from ..actions.sudoku import BoardError, play
             try:
                 await session.emit("say", text="Đang đọc Sudoku. Giữ bàn ở phía trước. Esc để dừng.")
                 report = await play(self._local_executor(), cmd.args["mode"],
                                     session.runtime._resume_event, session.runtime._cancel_event)
+            except BoardError as exc:
+                await session.emit("say", text=str(exc))
+                return ActionResult(command=cmd, ok=False, error=str(exc),
+                                    elapsed_ms=(time.perf_counter()-t0)*1000)
             except Exception as exc:
                 return ActionResult(command=cmd, ok=False, error=str(exc),
                                     elapsed_ms=(time.perf_counter()-t0)*1000)
