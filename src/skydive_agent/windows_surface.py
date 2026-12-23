@@ -23,7 +23,7 @@ class Surface:
         u.GetParent.restype = wt.HWND
         u.GetAncestor.restype = wt.HWND
         self.owner = wt.HWND(u.GetAncestor(wt.HWND(root.winfo_id()),2))
-        root.bind("<Map>",self.mapped,add="+")
+        self.map_id = root.bind("<Map>",self.mapped,add="+")
         self.hwnd = wt.HWND(u.CreateWindowExW(
             0x080800A0, "STATIC", "", 0x80000000, 0, 0, 1, 1, None, None, None, None))
         if not self.hwnd:
@@ -35,7 +35,7 @@ class Surface:
         self.dc = wt.HDC(g.CreateCompatibleDC(None))
         self.bitmap = self.size = self.xy = None
         self.visible = False
-        root.bind("<Destroy>", self.destroy, add="+")
+        self.destroy_id = root.bind("<Destroy>", self.destroy, add="+")
 
     def mapped(self, event):
         if event.widget == self.root:
@@ -48,9 +48,19 @@ class Surface:
             self.gdi.SelectObject(self.dc, self.old)
             self.gdi.DeleteObject(self.bitmap)
             self.bitmap = None
+            self.size = self.bits = None
 
     def destroy(self, event):
-        if event.widget == self.root and self.hwnd:
+        if event.widget == self.root:
+            self._release()
+
+    def close(self):
+        self.root.unbind("<Map>", self.map_id)
+        self.root.unbind("<Destroy>", self.destroy_id)
+        self._release()
+
+    def _release(self):
+        if self.hwnd:
             self.free_bitmap()
             self.gdi.DeleteDC(self.dc)
             self.user.DestroyWindow(self.hwnd)
@@ -69,7 +79,7 @@ class Surface:
 
     def paint(self, image, x, y):
         w, h = image.size
-        if self.size != image.size:
+        if not self.bitmap or self.size != image.size:
             self.free_bitmap()
             self.bits = ct.c_void_p()
             info = struct.pack("<IiiHH6I", 40, w, -h, 1, 32, *([0]*6))
@@ -132,12 +142,12 @@ def shade(w, h, pad, radius):
 
 
 @lru_cache(12)
-def halo(h,pad):
-    width = 3*h
+def halo(h,pad,radius):
+    width = int(6*radius)
     light = Image.new("L",(width+pad*2,h+pad*2))
-    light.paste(mask(width,h,h/2),(pad,pad))
+    light.paste(mask(width,h,radius),(pad,pad))
     glow = light.filter(ImageFilter.GaussianBlur(max(1,pad*.24)))
-    return shade(width,h,pad,h/2),glow
+    return shade(width,h,pad,radius),glow
 
 
 def stretch(caps,w,pad):
@@ -145,16 +155,17 @@ def stretch(caps,w,pad):
     mid = caps.width//2
     im = Image.new(caps.mode,(w+2*pad,h))
     im.paste(caps.crop((0,0,mid,h)))
-    im.paste(caps.crop((mid,0,mid+1,h)).resize((im.width-caps.width,h)), (mid,0))
+    if im.width > caps.width:
+        im.paste(caps.crop((mid,0,mid+1,h)).resize((im.width-caps.width,h)), (mid,0))
     im.paste(caps.crop((mid,0,caps.width,h)),(im.width-caps.width+mid,0))
     return im
 
 
-def plate(w, h, pad, phase, focus, active):
+def plate(w, h, pad, phase, focus, active, radius=None):
     """4x spatial coverage, including the outside edge. No colour key on the artwork."""
-    radius = h/2
+    radius = radius or h/2
     edge = mask(w, h, radius)
-    inner = mask(w, h, radius, max(1., h/32))
+    inner = mask(w, h, radius, max(1., radius/16))
     # A small colour field is interpolated separately from the full-resolution masks.
     x = np.linspace(0, 1, 48)[None, :]
     y = np.linspace(0, 1, 10)[:, None]
@@ -167,7 +178,7 @@ def plate(w, h, pad, phase, focus, active):
     base = field([24+10*(1-y)+5*accent, 28+10*(1-y)+6*wave+4*focus, 38+12*(1-y)+9*accent+8*focus])
     rgb = Image.composite(base, rim, inner)
     rgb.putalpha(edge.point(lambda a: round(.913*a)))
-    dark,light = halo(h,pad)
+    dark,light = halo(h,pad,radius)
     result = stretch(dark,w,pad)
     glow = rim.resize(result.size,Image.Resampling.BILINEAR)
     glow.putalpha(stretch(light,w,pad).point(lambda a:a*(.10+.21*focus+.06*active)))

@@ -109,6 +109,10 @@ def _ink_payload(
     shape, args = cmd.verb.lower(), cmd.args
     params: dict[str, Any] = {}
     payload: dict[str, Any] = {"shape": shape, "params": params}
+    if "display" in args:
+        payload["display"] = int(args["display"])
+    if shape == "label" and "size" in args:
+        params["size"] = args["size"]
     if "color" in args:
         payload["color"] = args["color"]
     if "ttl" in args:
@@ -118,6 +122,9 @@ def _ink_payload(
     if shape in ("clear", "caption"):
         return payload
 
+    if args.get("space") == "desktop":
+        params.update({k: args[k] for k in ("space", "x", "y", "points", "width", "bg") if k in args})
+        return payload
     w, h = _frame_size(frame)
     src_w = model_frame.width if model_frame and model_frame.width > 0 else w
     src_h = model_frame.height if model_frame and model_frame.height > 0 else h
@@ -909,7 +916,11 @@ class SkydiveAppSession:
 
     async def _on_runtime_event(self, ev: EngineEvent) -> None:
         try:
+            if ev.type == "action.result" and ev.data.get("ok") and hasattr(self, "intake"):
+                self.intake.progress.append(str(ev.data.get("verb", ""))[:32])
             if ev.type == "task.started":
+                self.intake.progress.clear()
+                self.intake.plan = ""
                 self._step_fast_said = False
                 if ev.data.get("source") == "screen_watch":
                     self._task_serial += 1
@@ -967,6 +978,7 @@ class SkydiveAppSession:
                     flush=True,
                 )
                 if plan:
+                    self.intake.plan = plan
                     self.append_task_note(plan)
                 self._step_fast_said = False
                 if dec.get("should_continue") and not dec.get("task_completed"):
@@ -1069,10 +1081,13 @@ class SkydiveAppSession:
             if job is not asyncio.current_task():
                 job.cancel()
 
-    async def _start_task(self, text: str, *, source: str) -> None:
+    async def _start_task(self, text: str, *, source: str, background: bool = False) -> None:
         if (self._resolved_target() == "windows" and not self._realtime_active()
                 and source in ("text", "voice")):
-            await self.intake.accept(text,source)
+            if background and self.intake.busy:
+                self.intake.post(text, source)
+            else:
+                await self.intake.accept(text, source)
         else:
             await self._launch_task(text,source=source)
 
@@ -1102,7 +1117,8 @@ class SkydiveAppSession:
         await self._close_active_tasks("stopped", outcome="superseded", reason="superseded_by_new_input")
         # Never wipe ink that was JUST drawn mid-speech during this exact same voice utterance!
         keep_utterance_ink = (source == "voice" and self._utterance_emitted_ink)
-        if self._has_emitted_ink and not keep_utterance_ink and not match_instant_clear(goal):
+        if (self._resolved_target() != "windows" and self._has_emitted_ink
+                and not keep_utterance_ink and not match_instant_clear(goal)):
             await self.emit("ink.draw", shape="clear", params={})
         self._utterance_emitted_ink = False
         # Only wait for App ScreenCaptureKit frame on non-macOS or dry-run; on macOS live drive,
@@ -1221,7 +1237,7 @@ class SkydiveAppSession:
                 if transcript and not _is_voice_filler(transcript):
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
                     await self.emit("live.transcript", role="user", text=transcript, final=True)
-                    await self._start_task(transcript, source="voice")
+                    await self._start_task(transcript, source="voice", background=True)
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
@@ -1248,7 +1264,7 @@ class SkydiveAppSession:
 
         def release(job):
             self._asr_in_flight = max(0, self._asr_in_flight - 1)
-            if not self._asr_in_flight and not self.runtime.vad.in_speech:
+            if not self._asr_in_flight and not self.runtime.vad.in_speech and not self.intake.jobs:
                 self.runtime.set_soft_pause(False)
             elif self.runtime._state == "running":
                 self.runtime.set_soft_pause(True)
@@ -1420,7 +1436,7 @@ class SkydiveAppSession:
         if etype == "input.text.append":
             text = str(d.get("text") or "").strip()
             if text:
-                await self._start_task(text, source="text")
+                await self._start_task(text, source="text", background=True)
             return
 
         if etype == "input.audio.end":
@@ -1456,7 +1472,8 @@ class SkydiveAppSession:
             self.runtime.vad.reset()
             for t in list(self._asr_tasks):
                 t.cancel()
-            self.runtime.set_soft_pause(False)
+            if not self.intake.jobs:
+                self.runtime.set_soft_pause(False)
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason="live_stop")
             if self.runtime._state == "watching":
@@ -1556,7 +1573,7 @@ class SkydiveAppSession:
             return
 
         # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
-        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape or self.intake.waiting:
+        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape or self.intake.waiting or self.intake.jobs:
             return
         # Adaptive idle backoff: stay at full 0.6s/3% responsiveness whenever user recently spoke/typed
         # or live narration is active (`_consecutive_watch_noops < 3`). After repeated idle `noop`s during

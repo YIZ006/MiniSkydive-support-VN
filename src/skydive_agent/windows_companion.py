@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import re
 import time
 from functools import lru_cache
 
@@ -76,6 +77,45 @@ def paste(target, artwork, x, y, opacity):
     target.alpha_composite(artwork,(x-artwork.width//2,y-artwork.height//2))
 
 
+def spring(value, velocity, goal, elapsed, speed=25.):
+    """Critically damped motion, continuous even when new keystrokes retarget it."""
+    delta = value - goal
+    b = velocity + speed * delta
+    decay = math.exp(-speed * elapsed)
+    value = goal + (delta + b*elapsed)*decay
+    velocity = (velocity - speed*b*elapsed)*decay
+    if abs(value-goal)<(.002 if goal in (0.,1.) else .25) and abs(velocity)<(.1 if goal in (0.,1.) else 10):
+        return float(goal), 0.
+    return value, velocity
+
+
+def make_input(tk, parent, **kwargs):
+    class Composer(tk.Text):
+        # Same interface as the legacy single-line entry for the submit handler.
+        def get(self, index1="1.0", index2="end-1c"):
+            return super().get(index1,index2)
+
+        def delete(self, index1, index2=None):
+            return super().delete("1.0" if index1==0 else index1,index2)
+
+        def insert(self, index, chars, *args):
+            return super().insert("1.0" if index==0 else index, chars, *args)
+
+        def icursor(self,index):
+            self.mark_set("insert","end-1c" if index=="end" else index)
+            self.see("insert")
+
+        def select_all(self,event):
+            self.tag_add("sel","1.0","end-1c")
+            return "break"
+
+    entry = Composer(parent, wrap="word", width=1, height=1, padx=0, pady=0,
+                     undo=True, maxundo=100, **kwargs)
+    entry.bind("<Control-a>",entry.select_all)
+    entry.bind("<Shift-Return>",lambda e: (entry.insert("insert","\n"),"break")[1])
+    return entry
+
+
 class FloatingCompanion:
     """The right control is stationary. Only the left edge changes with mode."""
     def __init__(self, client, key):
@@ -96,7 +136,7 @@ class FloatingCompanion:
         self.editor.attributes("-topmost",True, "-alpha",.97)
         self.editor.configure(bg="#202533")
         self.draft = tk.StringVar(master=root)
-        self.entry = tk.Entry(self.editor, textvariable=self.draft, font=self.font,
+        self.entry = make_input(tk,self.editor, font=self.font,
                               relief="flat", bd=0, highlightthickness=0, fg="white",
                               bg="#202533", insertbackground="white", insertwidth=sp(1),
                               selectbackground="#2867ac", selectforeground="white")
@@ -105,31 +145,34 @@ class FloatingCompanion:
         self.drag = self.pointer = self.hot = None
         self.targets = {}
         self.layout = self.previous = None
-        self.started = self.last_paint = time.monotonic()
+        self.last_paint = time.perf_counter()
         self.mix = 1.
         self.focus_light = self.hover_light = 0.
-        self.initial_width = self.width = self.goal_width = sp(240)
+        self.width = self.goal_width = sp(240)
+        self.extent, self.speed = float(self.width), 0.
+        self.extra = self.extra_goal = self.height_speed = self.height_float = 0
+        self.flower = self.flower_speed = self.flower_goal = 0.
+        self.header = 0
+        self.rebound = None
+        self._measure_key = None
         self.w, self.h = sp(240)+2*sp(30), 2*sp(18)
         self.anchor = client.screen_w//2 + sp(240)//2 - self.h//2
-        self.top = sp(18)
+        self.dock = self.top = sp(18)
         if ctypes.windll.user32.FindWindowW(None, "Skydive"):
-            if client.screen_w >= sp(960):
-                self.anchor += sp(320)
-            else:
-                self.top = sp(136)
+            self.anchor += sp(320) if client.screen_w >= sp(960) else sp(248)
         self.surface = Surface(root)
         self.popup = Surface(root)
         self.flow = CaptionFlow()
         self.cap_state = None
         self.editor_rect = None
         self._dirty = True
-        self._last_tick = self.started
-        self._dpi_check = self.started
+        self._last_tick = self._dpi_check = self.last_paint
         self.position()
         self.entry.bind("<FocusIn>", lambda _: self.focus_entry())
         self.entry.bind("<Return>", self.submit)
         self.entry.bind("<Escape>", self.escape)
         self.entry.bind("<FocusOut>", self.blur)
+        self.entry.bind("<<Modified>>",self._modified)
         self.draft.trace_add("write", lambda *_: self.refresh())
         for win in (root,self.editor):
             win.bind("<Control-comma>", lambda _: client._open_settings_dialog())
@@ -146,6 +189,11 @@ class FloatingCompanion:
         self._hover_after = None
         root.bind("<Destroy>", self._teardown, add="+")
         self.animate()
+
+    def _modified(self,event=None):
+        if self.entry.edit_modified():
+            self.entry.edit_modified(False)
+            self.draft.set(self.entry.get())
 
     def _leave(self,event):
         if self._hover_after:
@@ -172,7 +220,9 @@ class FloatingCompanion:
         if c.ai_route is not None:
             menu.add_command(label="Khóa AI…", command=c._open_ai_keys)
         menu.add_command(label="Settings", accelerator="Ctrl+,", command=c._open_settings_dialog)
-        menu.add_command(label="Clear drawings", command=c.clear_ink)
+        if getattr(c, "glass", None):
+            c.glass.menu(menu)
+        menu.add_command(label="Xóa chú thích màn hình chính", command=c.clear_ink)
         menu.add_command(label="Quit MiniSkydive", command=c._quit_app)
         try:
             menu.tk_popup(event.x_root, event.y_root)
@@ -201,6 +251,8 @@ class FloatingCompanion:
 
     def submit(self, _event=None):
         if self.client._on_submit_text():
+            self._modified()
+            self.entry.edit_reset()
             self.blur()
             self.root.focus_set()
         return "break"
@@ -213,6 +265,8 @@ class FloatingCompanion:
         return "break"
 
     def mic(self):
+        # Voice can cover a draft. Clicking the flower restores it.
+        self.folded = False
         self.blur()
         self.client._toggle_mic()
 
@@ -221,6 +275,7 @@ class FloatingCompanion:
         end_voice = c.live_on and not c.task_active
         c._on_stop_clicked()
         if end_voice:
+            self.folded = False
             c._toggle_mic()
 
     def set_hover(self, value):
@@ -233,7 +288,7 @@ class FloatingCompanion:
     def check_hover(self):
         x, y = self.root.winfo_pointerxy()
         if not self.drag and not (self.anchor+self.h//2-self.width-self.sp(30) <= x < self.x+self.w
-                                  and self.y <= y < self.y+self.h):
+                                  and self.y <= y < self.y+self.header+self.h+self.extra):
             self.set_hover(False)
 
     def target(self, event):
@@ -250,6 +305,7 @@ class FloatingCompanion:
             self._dirty = True
 
     def press(self, event):
+        self.rebound = None
         self.drag = (event.x_root,event.y_root,self.anchor,self.top,self.target(event))
         self._dirty = True
 
@@ -260,8 +316,11 @@ class FloatingCompanion:
         dx, dy = event.x_root-x, event.y_root-y
         if name == "drag" or abs(dx)+abs(dy) >= self.sp(3):
             self.drag = (x,y,anchor,top,"drag")
-            self.anchor, self.top = anchor+dx, top+dy
+            self.anchor = anchor+dx
+            # The stored vertical position is always docked. Show only a small elastic pull.
+            self.top = self.dock + round(self.sp(9)*math.tanh((top-self.dock+dy)/self.sp(105)))
             self.position()
+            self._resize_goal()
 
     def release(self, event):
         if not self.drag:
@@ -270,6 +329,8 @@ class FloatingCompanion:
         name = self.drag[-1]
         self.drag = None
         self._dirty = True
+        if self.top != self.dock:
+            self.rebound = (time.perf_counter(),self.top)
         if name == "drag":
             self.check_hover()
             return
@@ -290,17 +351,75 @@ class FloatingCompanion:
 
     def position(self):
         c, sp = self.client, self.sp
-        self.anchor = max(self.w-sp(30)-self.h//2,
-                          min(self.anchor,c.screen_w-sp(30)-self.h//2))
-        self.top = min(max(0,self.top),c.screen_h-self.h)
-        self.x, self.y = self.anchor+sp(30)+self.h//2-self.w,self.top
-        self.root.geometry(f"{self.w}x{self.h}+{self.x}+{self.y}")
-        if self.surface.visible:
-            self.surface.move(self.x-self.sp(15),self.y-self.sp(15))
+        radius, rail = self.h//2, sp(30)
+        self.anchor = max(sp(240)+rail-radius,min(self.anchor,c.screen_w-rail-radius))
+        self.top = max(0,min(self.top,self.dock+sp(9)))
+        self.width = min(self.width,self.anchor+radius-rail)
+        self.w = max(self.width,sp(240))+2*rail
+        self.x, self.y = self.anchor+rail+radius-self.w,self.top
+        geometry = (self.w,self.header+self.h+self.extra,self.x,self.y)
+        if geometry != getattr(self,"geometry",None):
+            self.geometry = geometry
+            self.root.geometry(f"{geometry[0]}x{geometry[1]}+{self.x}+{self.y}")
+        if self.surface.visible and self.surface.size == (self.w+2*sp(15), self.header+self.h+self.extra+2*sp(15)):
+            dest = self.x-sp(15),self.y-sp(15)
+            if self.surface.xy != dest:
+                self.surface.move(*dest)
         if self.popup.visible:
-            self.popup.move(*self._bubble_xy(*self.popup.size))
+            dest = self._bubble_xy(*self.popup.size)
+            if self.popup.xy != dest:
+                self.popup.move(*dest)
         if self.editor_rect:
             self._editor()
+
+    def _resize_goal(self):
+        sp = self.sp
+        draft = self.draft.get()
+        self.extra_goal = 0
+        self.flower_goal = float(self.compact and (self.client.live_on or self.client.task_active))
+        if self.compact:
+            label = self.layout[1]
+            self.goal_width = min(sp(240),max(sp(110),round(face(sp(13),True).getlength(label))+sp(60)))
+        elif self.editing or draft:
+            # Measure rendered text, not character count. Leave room before the caret
+            # hits the edge so normal typing never scrolls the line horizontally.
+            limit = min(sp(700), self.anchor+self.h//2-sp(30))
+            key = (draft,limit,sp(13),self.client.live_on,self.client.task_active)
+            if key != self._measure_key:
+                spare = self._reserve()
+                lengths = [self.font.measure(line) for line in draft.split("\n")]
+                longest = min(max(lengths), limit)
+                target = min(limit,sp(294)+max(0,longest-sp(24)))
+                rows = len(lengths)
+                if longest > target-spare-sp(8):
+                    # Match native Tk word wrapping, including long tokens with no spaces.
+                    rows = 0
+                    for line in draft.split("\n"):
+                        rows += 1
+                        if self.font.measure(line) <= target-spare-sp(8):
+                            continue
+                        width = 0
+                        for word in re.findall(r"\S+|\s+",line):
+                            pixels = self.font.measure(word)
+                            if width and width+pixels>target-spare-sp(8):
+                                rows += 1
+                                width = 0
+                            width += pixels
+                            if width>target-spare-sp(8):
+                                add,width = divmod(width,target-spare-sp(8))
+                                rows += add
+                            if rows >= 5:
+                                break
+                        if rows >= 5:
+                            break
+                self._measure_key = key
+                self._measured = target,(min(5,rows)-1)*self.font.metrics("linespace")
+            self.goal_width,self.extra_goal = self._measured
+        else:
+            self.goal_width = sp(240)
+
+    def _reserve(self):
+        return self.sp(24)+(2+int(self.client.task_active or self.client.live_on))*self.sp(29)
 
     def _editor(self):
         sp = self.sp
@@ -310,17 +429,19 @@ class FloatingCompanion:
                 self.editor_rect = None
             return
         # Fixed space for Send from the first character, so typing never moves the caret.
-        count = 2 + int(self.client.task_active or self.client.live_on)
-        w = max(sp(8),self.width-sp(24)-count*sp(29))
-        h = sp(22)
+        w = max(sp(8),self.width-self._reserve())
+        line = self.font.metrics("linespace")
+        h = line+self.extra
         x = self.anchor+self.h//2-self.width+sp(15)
-        y = self.top+(self.h-h)//2
+        y = self.top+self.header+(self.h-line)//2
         rect = (x,y,w,h)
         if rect != self.editor_rect:
             self.editor.geometry(f"{w}x{h}+{x}+{y}")
         if not self.editor_rect:
             self.editor.deiconify()
             self.editor.lift()
+        if rect != self.editor_rect and self.editing:
+            self.entry.after_idle(self.entry.see,"insert")
         self.editor_rect = rect
         opacity = smooth((self.width/self.sp(240)-.73)/.27)
         light = self.focus_light if self.editing and not self.draft.get() else 1.
@@ -334,7 +455,7 @@ class FloatingCompanion:
         draft = self.draft.get()
         offline = c.status_label.lower() in ("connecting","reconnecting","offline")
         busy = c.task_active
-        compact = not self.editing and (self.folded or ((busy or c.live_on) and not (offline or draft)))
+        compact = not self.editing and (self.folded or (not offline and (c.live_on or (busy and not draft))))
         label = c.status_label if offline or compact else "Control computer"
         if compact and not busy and not offline:
             label = ("Listening" if c.status_label.lower() in ("idle","paused") else c.status_label) if c.live_on else "Control"
@@ -349,16 +470,11 @@ class FloatingCompanion:
         new = (compact, label, tuple(buttons), busy)
         self.compact = compact
         if new != self.layout:
-            now = time.monotonic()
             if self.layout is not None and self.mix >= .5:
                 self.previous = self.layout
-            self.initial_width = self.width
-            self.started = now
             self.mix = 0. if self.layout is not None else 1.
             self.layout = new
-            self.goal_width = min(sp(240),max(sp(128),round(face(sp(13),True).getlength(label))+sp(81))) if compact else sp(240)
-            if self.mix == 1:
-                self.width = self.goal_width
+        self._resize_goal()
         self._dirty = True
 
     def _check_screen(self):
@@ -371,6 +487,9 @@ class FloatingCompanion:
             c.screen_w,c.screen_h,c.dpi_scale = w,h,scale
             sp = self.sp
             self.w,self.h = sp(240)+2*sp(30),2*sp(18)
+            self.top = self.dock = sp(18)
+            self.rebound = None
+            self._measure_key = None
             self.font.configure(size=-sp(13))
             self.pointer = None
             self.layout = self.previous = None
@@ -380,44 +499,61 @@ class FloatingCompanion:
             c.overlay_win.geometry(f"{w}x{h}+0+0")
 
     def animate(self):
-        now = time.monotonic()
-        dt = now-self._last_tick
+        now = time.perf_counter()
+        dt = min(.034, now-self._last_tick)
         self._last_tick = now
         if now-self._dpi_check >= 1. and not self.drag:
             self._dpi_check = now
             self._check_screen()
         focus = float(self.editing)
         hover = float(self.hover)
-        changing = self.mix < 1 or self.focus_light != focus or self.hover_light != hover
+        moving = self.extent!=self.goal_width or self.height_float!=self.extra_goal or self.flower!=self.flower_goal
+        if self.rebound:
+            start,top = self.rebound
+            t = min(1.,(now-start)/.245)
+            self.top = self.dock+round((top-self.dock)*(1-smooth(t)))
+            self.position()
+            if t>=1:
+                self.rebound = None
+        changing = moving or self.mix < 1 or self.focus_light != focus or self.hover_light != hover
         if changing or self._dirty or now-self.last_paint >= (.041 if self.compact else .085):
             for key,goal in (("focus_light",focus),("hover_light",hover)):
                 old = getattr(self,key)
                 value = goal+(old-goal)*math.exp(-dt/.053)
                 setattr(self,key,goal if abs(goal-value)<.012 else value)
-            self.mix = smooth((now-self.started)/.245) if self.mix < 1 else 1.
-            self.width = round(self.initial_width+(self.goal_width-self.initial_width)*self.mix)
+            self.mix = min(1.,self.mix+dt/.245)
+            self.extent,self.speed = spring(self.extent,self.speed,self.goal_width,dt)
+            self.height_float,self.height_speed = spring(self.height_float,self.height_speed,self.extra_goal,dt)
+            self.flower,self.flower_speed = spring(self.flower,self.flower_speed,self.flower_goal,dt,23.)
+            self.header = round(self.sp(50)*self.flower)
+            self.width = max(self.sp(110),round(self.extent))
+            self.extra = max(0,round(self.height_float))
+            self.position()
             self.render(now)
-            self._editor()
+            if not self.editor_rect:
+                self._editor()
             self.last_paint = now
             self._dirty = False
         self._caption_tick(now)
-        cost = time.monotonic()-now
-        fast = changing or self.drag or self.flow.index < len(self.flow.parts)
+        cost = time.perf_counter()-now
+        fast = changing or self.drag or self.rebound or self.flow.index < len(self.flow.parts)
         self._timer = self.root.after(max(2,round((.016 if fast else .025)*1000-cost*1000)),self.animate)
 
     def render(self,now):
         pad = self.sp(15)
         right = self.w-self.sp(30)
         left = right-self.width
-        hit = (left-(self.sp(30) if self.hover else 0),0,self.w if self.hover else right,self.h)
+        total = self.h+self.extra
+        hit = (left-(self.sp(30) if self.hover else 0),0,self.w if self.hover else right,total+self.header)
         if getattr(self,"_hit",None) != hit:
             self.canvas.coords("hit",*hit)
             self._hit = hit
         self.targets = {}
-        im = Image.new("RGBA",(self.w+2*pad,self.h+2*pad))
-        im.alpha_composite(plate(self.width,self.h,pad,now*.58,self.focus_light,
-                                 float(self.client.task_active)),(left,0))
-        y = self.h//2
+        im = Image.new("RGBA",(self.w+2*pad,total+self.header+2*pad))
+        background = plate(self.width,total,pad,now*.58,self.focus_light,
+                           float(self.client.task_active),self.h//2)
+        im.paste(background,(left,self.header))
+        y = self.h//2+self.header
         pressed = self.drag[-1] if self.drag else None
         def button(name,x,opacity):
             if opacity <= 0:
@@ -433,7 +569,7 @@ class FloatingCompanion:
                 return
             text_x = left+self.sp(15)
             if compact:
-                text_x = left+self.sp(36)
+                text_x = left+self.sp(14)
             if label:
                 font = face(self.sp(13),compact)
                 allowed = right-self.sp(4+29*len(buttons))-text_x
@@ -441,16 +577,16 @@ class FloatingCompanion:
                     label = label[:-2]+"…" if len(label)>2 else ""
                 if label:
                     layer = Image.new("RGBA",(max(1,allowed),self.h))
-                    ImageDraw.Draw(layer).text((0,y-1),label,anchor="lm",font=font,fill=(249,251,255,round(255*opacity)))
-                    im.alpha_composite(layer,(text_x+pad,pad))
+                    ImageDraw.Draw(layer).text((0,self.h//2-1),label,anchor="lm",font=font,fill=(249,251,255,round(255*opacity)))
+                    im.alpha_composite(layer,(text_x+pad,pad+self.header))
 
         old = self.previous if self.mix<1 else None
-        orb_alpha = float(self.compact)
-        if old and old[0] != self.compact:
-            orb_alpha = self.mix if self.compact else 1-self.mix
-        if orb_alpha:
-            orb = _orb(self.sp(25),now*5,self.layout[3])
-            paste(im,orb,left+self.sp(18)+pad,y+pad,orb_alpha)
+        if self.flower > .02:
+            # Keep the bloom separate from the text. The dock itself never moves.
+            voice = self.client.status_label.lower()=="hearing"
+            diameter = self.sp((53 if voice else 51)*self.flower)
+            orb = _orb(max(4,diameter),now*6,self.layout[3])
+            paste(im,orb,left+self.width//2+pad,self.header//2+pad,smooth(self.flower))
         if old and old[:2] != self.layout[:2]:
             content(old,1-smooth(self.mix/.65))
             content(self.layout,smooth((self.mix-.22)/.78))
@@ -459,7 +595,7 @@ class FloatingCompanion:
         old_buttons = old[2] if old else ()
         buttons = self.layout[2]
         for i in range(max(len(old_buttons),len(buttons))):
-            x = right-y-i*self.sp(29)
+            x = right-self.h//2-i*self.sp(29)
             a = old_buttons[i] if i<len(old_buttons) else None
             b = buttons[i] if i<len(buttons) else None
             if a and a!=b:
@@ -476,14 +612,14 @@ class FloatingCompanion:
         self.surface.paint(im,self.x-pad,self.y-pad)
 
     def _bubble_xy(self,w,h):
-        x = min(max(0,self.x+self.sp(30)-self.sp(12)),max(0,self.client.screen_w-w))
-        y = self.top+self.h+self.sp(1)
+        x = min(max(0,self.anchor+self.h//2-self.sp(252)),max(0,self.client.screen_w-w))
+        y = self.top+self.header+self.h+self.extra+self.sp(1)
         if y+h > self.client.screen_h:
             y = max(0,self.top-h-self.sp(1))
         return x,y
 
     def caption(self,text,ttl=6.5,**flags):
-        self.flow.push(text,time.monotonic(),ttl,**flags)
+        self.flow.push(text,time.perf_counter(),ttl,**flags)
 
     def clear_caption(self):
         self.flow = CaptionFlow()

@@ -2,7 +2,7 @@
 
 Zero Electron / zero heavy Qt dependency — runs directly on standard Python (`tkinter` + Win32 `ctypes` + `websockets` + `sounddevice`):
   - Full-screen click-through topmost overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`)
-    for on-screen ink (`pen`, `marker`, `label`, `caption`, `clear`) with automatic smooth expiry
+    for on-screen ink (`pen`, `marker`, `label`, `caption`, `clear`) with persistent annotations and transient captions
   - Draggable top-center floating companion (`Listening` / `Working` / `Paused`, Live Mic, Text bar, `Stop`)
   - Full `/v1/session` protocol client: 24 kHz live microphone streaming, change-gated screen streaming,
     on-demand `media.frame.request` (`fresh_frame`), and Win32 `SendInput` command execution
@@ -184,9 +184,15 @@ def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
     if not name:
         return default
     s = name.strip()
-    if s.startswith("#") and len(s) == 7:
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
         return s
-    return INK_PALETTE.get(s.lower(), default)
+    if s.lower() in INK_PALETTE:
+        return INK_PALETTE[s.lower()]
+    from PIL import ImageColor
+    try:
+        return "#%02x%02x%02x" % ImageColor.getrgb(s)
+    except (ValueError, TypeError):
+        return default
 
 
 def _make_win32_click_through(hwnd: int) -> None:
@@ -385,6 +391,10 @@ class MiniSkydiveWindowsClient:
             self._build_floating_bar()
             self._layout_floating_bar()
         self._build_overlay_window()
+        self.glass = None
+        if self.companion:
+            from skydive_agent.windows_annotations import Glass
+            self.glass = Glass(self, _resolve_hex_color)
 
         self._ink_items: list[tuple[list[int], float]] = []
         self._caption_expiry: float = 0.0
@@ -558,7 +568,7 @@ class MiniSkydiveWindowsClient:
         return False
 
     def _on_stop_clicked(self) -> None:
-        self.clear_ink()
+        self.clear_ink(transient_only=True)
         if self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}}):
             _trace_ui("stop requested")
         else:
@@ -578,8 +588,10 @@ class MiniSkydiveWindowsClient:
             _trace_ui(f"status={lbl} live={self.live_on}")
         self.status_label = lbl
         low = lbl.lower()
-        is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
+        is_work = low in ("working", "action", "thinking", "planning", "search", "tool", "understanding")
         if self.companion:
+            if is_work and getattr(self, "glass", None) and self.glass.plane:
+                self.glass.switch("view")
             self.task_active = is_work or (self.task_active and low in ("hearing","listening"))
             self.companion.refresh()
             return
@@ -897,7 +909,9 @@ class MiniSkydiveWindowsClient:
         if callable(getattr(win, "lift", None)):
             win.lift()
 
-    def clear_ink(self) -> None:
+    def clear_ink(self, *, transient_only=False) -> None:
+        if not transient_only and getattr(self, "glass", None):
+            self.glass.command({"shape": "clear"})
         self.canvas.delete("all")
         self._ink_items.clear()
         if self.companion:
@@ -1028,6 +1042,11 @@ class MiniSkydiveWindowsClient:
 
     def _apply_ink(self, data: dict[str, Any]) -> None:
         shape = str(data.get("shape", "")).lower()
+        if getattr(self, "glass", None) and shape != "caption":
+            self.glass.command(data)
+            if shape == "clear" and not data.get("display") and not (data.get("params") or {}).get("display"):
+                self.clear_ink(transient_only=True)
+            return
         if shape == "clear":
             self.clear_ink()
             return
@@ -1093,6 +1112,9 @@ class MiniSkydiveWindowsClient:
 
     def _ui_tick(self) -> None:
         now = time.monotonic()
+        if getattr(self, "glass", None) and self.glass.plane:
+            if ctypes.windll.user32.GetAsyncKeyState(27) & 0x8000:
+                self.glass.switch("view")
         # Drain incoming events from network thread
         while True:
             try:
@@ -1267,7 +1289,11 @@ class MiniSkydiveWindowsClient:
                             "drive_consent": True,
                             "live": bool(self.live_on),
                             "capabilities": ["fresh_frame", "virtual_cursor", "local_picker"],
-                            "displays": [{
+                            "displays": [
+                                {"id": i+1, "width_pt": round(d.width/d.scale), "height_pt": round(d.height/d.scale),
+                                 "scale": d.scale, "origin": [d.left, d.top]}
+                                for i, d in enumerate(self.glass.book.displays)
+                            ] if getattr(self, "glass", None) else [{
                                 "id": 1,
                                 "width_pt": self.screen_w,
                                 "height_pt": self.screen_h,
@@ -1654,5 +1680,54 @@ def main() -> None:
     client.run()
 
 
+def _frozen_startup() -> None:
+    """A double-click starts an owned local brain. Explicit --url stays client-only."""
+    import multiprocessing
+    import socket
+    import subprocess
+
+    multiprocessing.freeze_support()
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = sys.stdout
+    if len(sys.argv) == 3 and sys.argv[1] == "--local-brain":
+        from skydive_agent.cli import main as serve
+        serve(["serve", "--config", "config.toml", "--target", "windows", "--live",
+               "--host", "127.0.0.1", "--port", str(int(sys.argv[2]))])
+        raise SystemExit
+    if len(sys.argv) > 1:
+        return
+    folder = Path(sys.executable).resolve().parent
+    roots = (folder, folder.parent, folder.parent.parent, Path("D:/project/MiniSkydive"))
+    root = next((r for r in roots if (r / "config.toml").is_file()
+                 and (r / "windows" / "start_windows.bat").is_file()), None)
+    if root is None:
+        ctypes.windll.user32.MessageBoxW(None, "Đặt MiniSkydive.exe trong thư mục dự án có config.toml.", "MiniSkydive", 16)
+        raise SystemExit(1)
+    os.chdir(root)
+    os.environ.setdefault("MINISKYDIVE_START_MUTED", "1")
+    os.environ.setdefault("MINISKYDIVE_AUTO_ROUTE", "1")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    brain = subprocess.Popen([sys.executable, "--local-brain", port], creationflags=subprocess.CREATE_NO_WINDOW)
+    for _ in range(200):
+        if brain.poll() is not None:
+            break
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=.2):
+                sys.argv.extend(["--url", f"ws://127.0.0.1:{port}/v1/session", "--owns-backend"])
+                return
+        except OSError:
+            time.sleep(.12)
+    if brain.poll() is None:
+        brain.terminate()
+    ctypes.windll.user32.MessageBoxW(None, "Không thể mở máy chủ. Kiểm tra bằng start_windows.bat.", "MiniSkydive", 16)
+    raise SystemExit(1)
+
+
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False):
+        _frozen_startup()
     main()

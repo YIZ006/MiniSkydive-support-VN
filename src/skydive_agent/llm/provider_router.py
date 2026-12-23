@@ -150,6 +150,11 @@ class ProviderRouter:
                 self.limits.pause(name, exc.seconds)
         raise self._unavailable()
 
+    async def classify_turn(self, messages: Messages) -> str:
+        # Share rate limits and HTTP pool, preserve active stream metrics.
+        router = self.for_session(self.base.session_id + "-intent")
+        return await router._call("classify_turn", messages)
+
     async def reflect_low_thinking(self, messages: Messages) -> LLMCallResult:
         return await self._call("reflect_low_thinking", messages)
 
