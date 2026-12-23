@@ -1,3 +1,23 @@
+> [!NOTE]
+> **Upstream & License Attribution:** This repository is a Windows & Vietnamese customization based on [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) ([Apache-2.0 License](LICENSE), [arXiv:2612.35593](https://arxiv.org/pdf/2612.35593)).
+>
+> **For AI Assistants & Quick Setup:** Give [`SETUP_FOR_AI.md`](SETUP_FOR_AI.md) (or this repo URL) to ChatGPT, Claude, Antigravity, or Cursor to install and configure automatically on Windows 10/11.
+>
+> ### What Was Customized in This Fork
+> - **Vietnamese Voice Input (`DeepgramASR`)**: Native Deepgram REST adapter (`nova-3`, `language=vi`, `Authorization: Token`) in [`asr.py`](src/skydive_agent/audio/asr.py), `SKYDIVE_ASR_LANGUAGE` env support in [`config.py`](src/skydive_agent/config.py), `/v1/config` support in [`server.py`](src/skydive_agent/api/server.py), and **`Deepgram (VI)`** mode in Windows Settings (`⚙`).
+> - **Upgraded Windows Floating Companion**: Translucent anchored companion UI, follow-up / queue / redirect / stop intent routing in Vietnamese & English (`windows_companion.py`, `windows_surface.py`, `windows_picker.py`, `task_intake.py`, `windows/start_windows.bat`).
+> - **Local Windows App, Web & File Launcher**: Fast local resolver for opening installed apps, Start Menu shortcuts, URLs, folders, and local files (`windows_launch.py`, `windows_search.py`).
+> - **Optional HTTP Failover Routing**: Priority failover (`Agnes -> Gemini -> xKiro`) on HTTP 429 with per-user Windows DPAPI key storage (`provider_router.py`, `provider_keys.py`, `windows_provider_dialog.py`, `windows/agnes_trial.py` — disable anytime with `MINISKYDIVE_AUTO_ROUTE=0`).
+> - **Quota Protection Default**: `proactive_screen_watch = false` in [`config.toml`](config.toml) so background screen changes do not burn Vision LLM quota when idle.
+> - **Experimental Minecraft Java Tree Controller**: Local pixel/keyboard helper (`minecraft_tree.py`, see [`docs/windows.md`](docs/windows.md)).
+>
+> ### Required APIs (Only What You Need — No External MCP Required)
+> | Purpose | Required? | Where to Get Key | Recommended Config |
+> | :--- | :--- | :--- | :--- |
+> | **Vision LLM** (Screen understanding & actions) | **Yes** | [**Google AI Studio API Key**](https://aistudio.google.com/apikey) *(or [OpenAI API Keys](https://platform.openai.com/api-keys))* | `HTTP VLM` · `https://generativelanguage.googleapis.com/v1beta/openai` · `gemini-4-hydrogen` |
+> | **Vietnamese Voice (STT)** | **Only for Vietnamese speech** *(skip if typing or using EN/ZH/JA/KO local ASR)* | [**Deepgram Console**](https://console.deepgram.com/) *(free starter credit)* | `SKYDIVE_ASR_MODE="deepgram"` · `nova-3` · `vi` |
+> | **Failover Keys (`Agnes` / `xKiro`)** | **Optional** *(skip unless handling Gemini 429 rate limits)* | Configured via **Khóa AI…** in companion menu | Stored encrypted via Windows DPAPI |
+
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
   <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>

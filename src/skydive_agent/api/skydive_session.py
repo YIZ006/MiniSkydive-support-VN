@@ -27,6 +27,7 @@ from PIL import Image
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..actions.esc_monitor import GlobalEscMonitor
+from .task_intake import TaskIntake
 from ..actions.executor import (
     ActionExecutor,
     MacOSExecutor,
@@ -352,14 +353,29 @@ class _SkydiveWireExecutor:
                 self._session.append_task_note(text)
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
 
+        if verb == "minecraft_tree":
+            if self._session.mode == "dry-run" or self._session._resolved_target() != "windows":
+                return ActionResult(command=cmd, ok=True, simulated=True)
+            await self._session.emit("say", text="Minecraft • Chuyển vào thế giới chơi đơn trong 7 giây. Esc để dừng.")
+            result = await self._local_executor().execute(cmd, frame)
+            if result.ok:
+                await self._session.emit("say", text="Đã dừng gần thân cây.")
+            return result
+
         if verb == "open_app":
             app_name = str(cmd.args.get("text", "")).strip()
             print(f"[APP] open_app {app_name}", flush=True)
-            await self._session.emit("say", text=f"Opening {app_name}")
+            if cmd.args.get("lookup"):
+                await self._session.set_label("Working", detail="Search")
+            else:
+                await self._session.emit("say", text=f"Opening {app_name}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            res = await self._local_executor().execute(cmd, frame)
-            return res
+            executor = self._local_executor()
+            if cmd.args.get("lookup") and self._session._resolved_target() == "windows":
+                executor.local_picker = (self._session.pick_local
+                                         if "local_picker" in self._session.client_capabilities else None)
+            return await executor.execute(cmd, frame)
 
         if verb == "open_url":
             url = str(cmd.args.get("text", "")).strip()
@@ -563,6 +579,7 @@ class SkydiveAppSession:
         self._ptt_audio = bytearray()
         self._audio_logged_nonzero: bool = False
         self._asr_tasks: set[asyncio.Task[Any]] = set()
+        self.intake = TaskIntake(self)
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._partial_asr_task: asyncio.Task[Any] | None = None
@@ -577,6 +594,7 @@ class SkydiveAppSession:
         self._watch_paused_by_escape: bool = False
         self._cmd_serial: int = 0
         self._pending: dict[str, asyncio.Future[Any]] = {}
+        self._local_choice = None
 
         self.latest_app_frame: ScreenFrame | None = None
         self.latest_app_seq: int = 0
@@ -911,6 +929,11 @@ class SkydiveAppSession:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
                     await self.set_label("Working", detail="Action")
+            elif (ev.type == "action.result" and ev.data.get("verb") in ("open_app", "open_url")
+                  and self._resolved_target() == "windows"):
+                # The launcher has returned. The following screen check/model turn
+                # can take seconds, even while the new window stays open.
+                await self.set_label("Working", detail="Planning")
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":
@@ -967,7 +990,9 @@ class SkydiveAppSession:
                     outcome=mapped_outcome,
                     reason=status,
                 )
-                await self.set_label("Listening" if self.live_on else "Idle")
+                self.intake.finished()
+                if not self.intake.waiting:
+                    await self.set_label("Listening" if self.live_on else "Idle")
             elif ev.type == "task.stopped":
                 stop_reason = str(ev.data.get("reason") or "user_stop")
                 stop_outcome = (
@@ -989,7 +1014,70 @@ class SkydiveAppSession:
         except Exception:
             pass
 
+    async def pick_local(self, query, worker):
+        """Offer live results to this connection only. Never accept a path from the wire."""
+        key = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self._local_choice = (key, future)
+        offered = {}
+        previous = None
+        try:
+            while True:
+                done = worker.done()
+                if done:
+                    await worker
+                    exact = query.exact()
+                    if not query.results() or (len(exact) == 1 and not exact[0].confirm and not query.select_only):
+                        return None
+                ranked = query.results()
+                signature = (done, query.visited // 1000, tuple(ranked))
+                if previous != signature and (ranked or query.visited > 100 or done):
+                    if not previous or previous[2] != signature[2] or done:
+                        rows = []
+                        for _, item in ranked:
+                            token = offered.setdefault(item, str(len(offered)))
+                            rows.append(dict(item.row(), token=token))
+                        await self.emit("local.results", key=key, title=query.name, done=done,
+                                        rows=rows, truncated=query.truncated, count=query.visited)
+                    else:
+                        await self.emit("local.progress", key=key, count=query.visited)
+                    previous = signature
+                ready, _ = await asyncio.wait([future] if done else [future, worker],
+                                             timeout=180 if done else 0.3,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if future in ready:
+                    selection = future.result()
+                    for item, token in offered.items():
+                        if token == selection:
+                            return item
+                    raise RuntimeError("Kết quả đã hết hạn. Hãy tìm lại.")
+                if done:
+                    raise RuntimeError("Đã hết thời gian chọn kết quả.")
+        finally:
+            self._local_choice = None
+            if previous:
+                await self.emit("local.dismiss", key=key)
+
+
+
+    def _discard_speech(self):
+        self._utterance_gen += 1
+        self._cancel_partial_asr()
+        self.runtime.vad.reset()
+        self._ptt_audio.clear()
+        for job in list(self._asr_tasks):
+            if job is not asyncio.current_task():
+                job.cancel()
+
     async def _start_task(self, text: str, *, source: str) -> None:
+        if (self._resolved_target() == "windows" and not self._realtime_active()
+                and source in ("text", "voice")):
+            await self.intake.accept(text,source)
+        else:
+            await self._launch_task(text,source=source)
+
+    async def _launch_task(self, text: str, *, source: str) -> None:
+        generation = self.intake.generation
         goal = text.strip()
         if not goal:
             return
@@ -1004,7 +1092,7 @@ class SkydiveAppSession:
         ):
             try:
                 await asyncio.wait_for(asyncio.shield(self.runtime._active_task), timeout=0.6)
-            except (TimeoutError, BaseException):
+            except Exception:
                 pass
         if source != "voice":
             self._pending_asr_elapsed_ms = None
@@ -1033,6 +1121,8 @@ class SkydiveAppSession:
                 await asyncio.wait_for(self._frame_ready.wait(), timeout=0.4)
             except TimeoutError:
                 pass
+        if generation != self.intake.generation:
+            return
         if self._realtime_active() and source != "voice":
             await self._ensure_realtime_bridge().submit_text(goal)
             return
@@ -1043,7 +1133,8 @@ class SkydiveAppSession:
         self._tasks[tid] = rec
         await self.emit("task.updated", **rec)
         await self.set_label("Working", detail="Action")
-        await self.runtime.submit_text(goal, source=source, wait=False)
+        if generation == self.intake.generation:
+            await self.runtime.submit_text(goal, source=source, wait=False)
 
     def _cancel_partial_asr(self) -> None:
         t = self._partial_asr_task
@@ -1067,6 +1158,12 @@ class SkydiveAppSession:
                 print(f"[ASR PARTIAL] {asr_ev.elapsed_ms:.0f}ms -> {partial!r}", flush=True)
                 await self.emit("live.transcript", role="user", text=partial, final=False)
 
+                # An ASR hypothesis may be revised or negated. During an active task
+                # show it immediately but never speculate or dispatch it as an action.
+                if self._resolved_target() == "windows" and (
+                    self.runtime._state == "running" or self.intake.waiting or self._asr_in_flight
+                ):
+                    return
                 cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
                 cfg_a = self.runtime.cfg.agent
                 has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
@@ -1089,6 +1186,8 @@ class SkydiveAppSession:
                     else:
                         async def _dispatch_early(p_text: str) -> None:
                             try:
+                                if gen != self._utterance_gen or self.runtime._state == "running":
+                                    return
                                 res = await self.runtime.submit_partial_speech(p_text, wait=False)
                                 if res.get("status") in ("early_acted", "early_started"):
                                     self._early_acted_count += 1
@@ -1110,11 +1209,13 @@ class SkydiveAppSession:
         self._partial_asr_task = t
 
     def _spawn_asr_job(self, pcm16k: bytes) -> None:
-        self._asr_in_flight += 1
+        generation = self.intake.generation
 
-        async def _run() -> None:
+        async def _recognize() -> None:
             try:
                 asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                if generation != self.intake.generation:
+                    return
                 transcript = asr_ev.text.strip()
                 print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 if transcript and not _is_voice_filler(transcript):
@@ -1124,21 +1225,35 @@ class SkydiveAppSession:
                 else:
                     if transcript:
                         print(f"[ASR] Ignored filler noise: {transcript!r}", flush=True)
-                    self.runtime.set_soft_pause(False)
-                    await self.set_label("Listening" if self.live_on else "Idle")
+                    if self.runtime._state != "running":
+                        await self.set_label("Listening" if self.live_on else "Idle")
             except Exception as exc:
-                self.runtime.set_soft_pause(False)
                 print(f"[ASR ERROR] {exc}", flush=True)
                 await self.emit(
                     "error",
                     code="audio",
                     message=f"Voice transcription unavailable: {str(exc)[:100]}",
                 )
-                await self.set_label("Listening" if self.live_on else "Idle")
-            finally:
-                self._asr_in_flight = max(0, self._asr_in_flight - 1)
+                if self.runtime._state != "running":
+                    await self.set_label("Listening" if self.live_on else "Idle")
 
+        async def _run():
+            # Final ASR jobs keep utterance order even under network jitter.
+            async with self.intake.speech:
+                if generation == self.intake.generation:
+                    await _recognize()
+
+        self._asr_in_flight += 1
         t = asyncio.create_task(_run())
+
+        def release(job):
+            self._asr_in_flight = max(0, self._asr_in_flight - 1)
+            if not self._asr_in_flight and not self.runtime.vad.in_speech:
+                self.runtime.set_soft_pause(False)
+            elif self.runtime._state == "running":
+                self.runtime.set_soft_pause(True)
+
+        t.add_done_callback(release)
         self._asr_tasks.add(t)
         t.add_done_callback(self._asr_tasks.discard)
 
@@ -1290,9 +1405,16 @@ class SkydiveAppSession:
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":
+                    self.intake.reset()
                     await self.runtime.stop_current(reason="drive_consent_revoked")
                     self.mode = "dry-run"
                     self.runtime.cfg.agent.dry_run = True
+            return
+
+        if etype == "local.choose":
+            pending = self._local_choice
+            if pending and d.get("key") == pending[0] and not pending[1].done():
+                pending[1].set_result(d.get("token"))
             return
 
         if etype == "input.text.append":
@@ -1334,12 +1456,14 @@ class SkydiveAppSession:
             self.runtime.vad.reset()
             for t in list(self._asr_tasks):
                 t.cancel()
+            self.runtime.set_soft_pause(False)
             if self._realtime is not None:
                 await self._realtime.cancel_current(reason="live_stop")
             if self.runtime._state == "watching":
                 await self.runtime.stop_current(reason="live_stop")
             await self.emit("live.state", on=False)
-            await self.set_label("Idle")
+            if self.runtime._state != "running":
+                await self.set_label("Idle")
             return
 
         if etype == "computer.command.results":
@@ -1359,6 +1483,8 @@ class SkydiveAppSession:
             return
 
         if etype == "computer.input.nack":
+            self.intake.reset()
+            self._discard_speech()
             scope = str(d.get("scope", "user"))
             self._watch_paused_by_escape = True
             if self._realtime is not None:
@@ -1380,6 +1506,7 @@ class SkydiveAppSession:
             rec = self._tasks.get(tid)
             if not rec:
                 return
+            self.intake.reset()
             await self.runtime.stop_current(reason=etype)
             if etype == "task.activate":
                 await self._start_task(rec["title"], source="task_reactivate")
@@ -1429,7 +1556,7 @@ class SkydiveAppSession:
             return
 
         # Idle proactive screen watch: keep quiet unless Live is ON and change exceeds idle threshold.
-        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape:
+        if not ag.proactive_screen_watch or not self.live_on or self._watch_paused_by_escape or self.intake.waiting:
             return
         # Adaptive idle backoff: stay at full 0.6s/3% responsiveness whenever user recently spoke/typed
         # or live narration is active (`_consecutive_watch_noops < 3`). After repeated idle `noop`s during
@@ -1567,6 +1694,8 @@ class SkydiveAppSession:
         asyncio.create_task(self._handle_global_esc(is_double))
 
     async def _handle_global_esc(self, is_double: bool) -> None:
+        self.intake.reset()
+        self.runtime.vad.reset()
         self._watch_paused_by_escape = True
         self._utterance_gen += 1
         self._cancel_partial_asr()
@@ -1614,6 +1743,7 @@ class SkydiveAppSession:
             if self._esc_monitor is not None:
                 self._esc_monitor.stop()
                 self._esc_monitor = None
+            self.intake.reset()
             self._utterance_gen += 1
             self._cancel_partial_asr()
             for t in list(self._asr_tasks):

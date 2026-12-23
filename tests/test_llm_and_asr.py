@@ -738,3 +738,53 @@ def test_fast_loop_attaches_chronological_motion_sequence_during_animation(tmp_p
         await rt.aclose()
 
     asyncio.run(_run())
+
+
+def test_deepgram_asr_and_dynamic_dispatch() -> None:
+    from skydive_agent.audio.asr import DeepgramASR, DynamicASR, make_asr
+    from skydive_agent.config import ASRConfig
+
+    seen: dict[str, Any] = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen["url"] = str(req.url)
+        seen["auth"] = req.headers.get("authorization")
+        seen["ctype"] = req.headers.get("content-type")
+        seen["body_head"] = req.content[:4]
+        return httpx.Response(
+            200,
+            json={
+                "results": {
+                    "channels": [
+                        {"alternatives": [{"transcript": "mở trình duyệt giúp tôi"}]}
+                    ]
+                }
+            },
+        )
+
+    async def _run() -> None:
+        cfg = ASRConfig(
+            mode="deepgram",
+            endpoint="https://api.deepgram.com/v1/listen",
+            model="nova-3",
+            language="vi",
+            api_key_value="dg_test_key",
+        )
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        dg = DeepgramASR(cfg, http_client=http)
+        dyn = make_asr(cfg)
+        assert isinstance(dyn, DynamicASR)
+        assert dyn.name == "deepgram:nova-3"
+
+        dyn_test = DynamicASR(cfg, deepgram_asr=dg)
+        ev = await dyn_test.transcribe(b"\x01\x00" * 400, 16000)
+        assert ev.text == "mở trình duyệt giúp tôi"
+        assert ev.is_final is True
+        assert seen["auth"] == "Token dg_test_key"
+        assert seen["ctype"] == "audio/wav"
+        assert seen["body_head"] == b"RIFF"
+        assert "model=nova-3" in seen["url"]
+        assert "language=vi" in seen["url"]
+        await http.aclose()
+
+    asyncio.run(_run())

@@ -123,7 +123,7 @@ class VADConfig:
 
 @dataclass
 class ASRConfig:
-    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
+    mode: str = "local"  # local (built-in SenseVoice-Small int8) | deepgram | http (remote OpenAI-compatible) | ws | auto | mock
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
@@ -277,6 +277,8 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.asr.endpoint = v
     if v := (os.environ.get("SKYDIVE_ASR_MODEL") or os.environ.get("SKYDIVE_DS_ASR_MODEL")):
         cfg.asr.model = v
+    if v := (os.environ.get("SKYDIVE_ASR_LANGUAGE") or os.environ.get("SKYDIVE_DS_ASR_LANGUAGE")):
+        cfg.asr.language = v.strip()
     if v := (
         os.environ.get("SKYDIVE_ASR_API_KEY")
         or os.environ.get("SKYDIVE_ASR_TOKEN")

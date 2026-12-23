@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import io
 import math
+import os
 import time
 from typing import Any, Awaitable, Callable
 
@@ -29,6 +30,7 @@ from ..actions.executor import (
     normalize_device_target,
 )
 from ..actions.parser import LineActionParser, match_instant_clear, match_instant_partial_prep, parse_action_line
+from ..actions.windows_launch import match_windows_launch, pending_launch
 from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
@@ -76,6 +78,10 @@ class SkyDiveRuntime:
         self._owns_llm = llm is None
         self._owns_asr = asr is None
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
+        if llm is None and os.getenv("MINISKYDIVE_AUTO_ROUTE") == "1":
+            from ..llm.provider_router import ProviderRouter
+
+            self.llm = ProviderRouter(self.llm)
         self.asr: FastASR = asr or make_asr(self.cfg.asr)
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
@@ -103,6 +109,9 @@ class SkyDiveRuntime:
         self._prefill_task: asyncio.Task[None] | None = None
         self._server_len_checked: bool = False
         self._current_goal: str | None = None
+        self._details: list[str] = []
+        self._accept_details = False
+        self._fast_request: asyncio.Task | None = None
         self._state: str = "idle"
         self._cancel_event = asyncio.Event()
         self._resume_event = asyncio.Event()
@@ -560,6 +569,18 @@ class SkyDiveRuntime:
         else:
             self._resume_event.set()
 
+    def amend(self, text: str, source: str) -> bool:
+        """Invalidate only uncommitted model commands. The action worker owns in-flight input."""
+        if not self._accept_details or self._state != "running" or self._cancel_event.is_set():
+            return False
+        self.history.log_user_input(text, source=source)
+        self._details.append(text)
+        self._live_speech_event.set()
+        self._live_stream_event.set()
+        if self._fast_request and not self._fast_request.done():
+            self._fast_request.cancel()
+        return True
+
     async def stop_current(self, reason: str = "user_stop") -> None:
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
@@ -611,6 +632,8 @@ class SkyDiveRuntime:
         self._live_stream_event.clear()
         self._live_speech_event.clear()
         self._current_goal = goal
+        self._details.clear()
+        self._accept_details = False
         self._state = "running"
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
@@ -635,6 +658,9 @@ class SkyDiveRuntime:
         text = partial_text.strip()
         if not self.cfg.agent.early_action_on_partial or not text:
             return {"status": "skipped", "reason": "disabled_or_empty"}
+
+        if self._resolved_target() == "windows" and pending_launch(text):
+            return {"status": "skipped", "reason": "await_final_launch_target"}
 
         # 1. Immediate overlay clear or app/site open.
         instant_cmd = (
@@ -892,9 +918,13 @@ class SkyDiveRuntime:
         early_partial: bool = False,
     ) -> dict[str, Any]:
         # Short utterances often reach final ASR without an intermediate partial.
-        # Use the same clear grammar without needing a frame or model request.
-        instant_clear = None if proactive_watch or early_partial else match_instant_clear(goal)
-        if not instant_clear and not self._server_len_checked:
+        # Resolve standalone overlay clears and Windows launches before capture or model calls.
+        instant_cmd = None if proactive_watch or early_partial else match_instant_clear(goal)
+        if not (proactive_watch or early_partial or instant_cmd) and self._resolved_target() == "windows":
+            instant_cmd = match_windows_launch(goal)
+        local_action = instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url", "minecraft_tree")
+        self._accept_details = not (instant_cmd or proactive_watch or early_partial)
+        if not instant_cmd and not self._server_len_checked:
             self._server_len_checked = True
             if hasattr(self.llm, "detect_max_model_len"):
                 srv_len = await self.llm.detect_max_model_len()  # type: ignore[attr-defined]
@@ -912,7 +942,7 @@ class SkyDiveRuntime:
             await self._emit("task.started", goal=goal, source=source)
 
         # Capture/prepare initial screenshot for this turn
-        if instant_clear:
+        if instant_cmd:
             initial_frame = None
         elif proactive_watch and watch_frame is not None:
             compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
@@ -981,7 +1011,23 @@ class SkyDiveRuntime:
             return 0
 
         try:
-            while step < self.cfg.agent.max_steps_per_task:
+            while step < self.cfg.agent.max_steps_per_task or self._details:
+                if self._details:
+                    goal += "\nConfirmed user additions (in order):\n- " + "\n- ".join(self._details)
+                    self._current_goal = goal
+                    self._details.clear()
+                    previous_plan, active_plan = active_plan, ""
+                    from_reflect = False
+                    pending_fast_frame = self._latest_frame
+                    pending_fast_summary = (
+                        "Keep the original unfinished requirements. Apply the newest correction first. "
+                        "Use the previous results and screen. Do not repeat an action already completed. "
+                        + (f"Prior plan for context only, reconcile with the latest correction: {previous_plan}. " if previous_plan else "")
+                        + "; ".join(f"{r.command.raw} -> {'OK' if r.ok else 'error'}"
+                                   for r in burst_action_results)
+                    )
+                    burst_steps = 0
+                    recent_signatures.clear()
                 if self._cancel_event.is_set():
                     final_status = "stopped"
                     break
@@ -1009,7 +1055,7 @@ class SkyDiveRuntime:
                         return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
                     return "Coordinates: normalized 0..1000.\n"
 
-                if step == 1 and instant_clear:
+                if step == 1 and instant_cmd:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
                 elif step == 1 and early_partial:
                     attach_frame = initial_frame
@@ -1207,12 +1253,8 @@ class SkyDiveRuntime:
                         cmd = await cmd_queue.get()
                         if cmd is None:
                             return
-                        if not self._resume_event.is_set():
-                            try:
-                                await asyncio.wait_for(self._resume_event.wait(), timeout=6.0)
-                            except TimeoutError:
-                                self._resume_event.set()
-                        if self._cancel_event.is_set():
+                        await self._resume_event.wait()
+                        if self._cancel_event.is_set() or self._details:
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
                             res = ActionResult(
@@ -1225,6 +1267,9 @@ class SkyDiveRuntime:
                             step_results.append(res)
                             continue
                         await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                        await self._resume_event.wait()
+                        if self._details or self._cancel_event.is_set():
+                            continue
                         if cmd.verb == "wait":
                             # Event-driven interruptible wait:
                             # - Wakes immediately (<1ms) when live speech arrives.
@@ -1265,19 +1310,29 @@ class SkyDiveRuntime:
 
                 worker = asyncio.create_task(executor_worker())
                 try:
-                    if step == 1 and instant_clear:
-                        raw_chunks.append(instant_clear.raw)
-                        cmd_queue.put_nowait(instant_clear)
+                    if step == 1 and instant_cmd:
+                        raw_chunks.append(instant_cmd.raw)
+                        cmd_queue.put_nowait(instant_cmd)
                     else:
-                        async for delta in self.llm.stream_fast_action(action_messages):
-                            if self._cancel_event.is_set():
-                                break
-                            raw_chunks.append(delta)
-                            for cmd in parser.feed(delta):
-                                cmd_queue.put_nowait(cmd)
-                        if not self._cancel_event.is_set():
-                            for cmd in parser.flush():
-                                cmd_queue.put_nowait(cmd)
+                        async def stream_commands():
+                            async for delta in self.llm.stream_fast_action(action_messages):
+                                if self._cancel_event.is_set():
+                                    break
+                                raw_chunks.append(delta)
+                                for cmd in parser.feed(delta):
+                                    cmd_queue.put_nowait(cmd)
+                            if not self._cancel_event.is_set():
+                                for cmd in parser.flush():
+                                    cmd_queue.put_nowait(cmd)
+                        if not self._details:
+                            self._fast_request = asyncio.create_task(stream_commands())
+                            try:
+                                await self._fast_request
+                            except asyncio.CancelledError:
+                                if not self._details or self._cancel_event.is_set():
+                                    raise
+                            finally:
+                                self._fast_request = None
                     cmd_queue.put_nowait(None)
                     await worker
                 except BaseException:
@@ -1301,10 +1356,14 @@ class SkyDiveRuntime:
                     final_status = "stopped"
                     break
 
-                fast_usage = {} if instant_clear and step == 1 else dict(self.llm.last_usage)
-                ttft_ms = 0.0 if instant_clear and step == 1 else self.llm.last_ttft_ms
+                fast_usage = {} if instant_cmd and step == 1 else dict(self.llm.last_usage)
+                ttft_ms = 0.0 if instant_cmd and step == 1 else self.llm.last_ttft_ms
                 self.memory.record_usage(fast_usage)
+                await self._resume_event.wait()
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
+                if self._details:
+                    raw_action_text = "\n".join(r.command.raw for r in step_results) or "noop"
+                    raw_action_text += "\n# updated by user; pending actions discarded"
                 self.history.log_actions(step, raw_action_text, step_results, ttft_ms=ttft_ms)
 
                 # Early partial-speech speculative step: execute at most 1 safe prep action,
@@ -1359,6 +1418,18 @@ class SkyDiveRuntime:
                 if ephemeral_probe:
                     _commit_ephemeral_user()
                 self.memory.append_assistant(raw_action_text, tag=f"fast_reply_step_{step}")
+
+                if local_action:
+                    # A local task is self-contained. Never ask a model to replay it.
+                    all_steps.append({
+                        "step": step, "fast_ttft_ms": 0.0, "fast_usage": {},
+                        "actions": [r.to_dict() for r in step_results], "reflection": None,
+                    })
+                    if not step_results or not step_results[0].ok:
+                        error = step_results[0].error if step_results else None
+                        raise RuntimeError(error or "Windows không hoàn tất thao tác.")
+                    final_status = "completed"
+                    break
 
                 if proactive_watch and step == 1 and has_real_action:
                     acted_any = True
@@ -1424,6 +1495,10 @@ class SkyDiveRuntime:
                     cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
                     repeated_same_action = cycle_len > 0
 
+                if self._details:
+                    all_steps.append({"step": step, "fast_ttft_ms": ttft_ms, "fast_usage": fast_usage,
+                                      "actions": [r.to_dict() for r in step_results], "reflection": None})
+                    continue
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
                 fast_stopped = (
                     (not step_results)
@@ -1637,6 +1712,9 @@ class SkyDiveRuntime:
                     tool_rounds = 0
                     max_tool_rounds = max(1, int(self.cfg.agent.slow_max_tool_rounds))
                     while decision.should_continue and tool_rounds < max_tool_rounds:
+                        await self._resume_event.wait()
+                        if self._details:
+                            break
                         recall_req = parse_recall_directive(decision.next_action_plan)
                         bash_cmd = (
                             parse_bash_directive(decision.next_action_plan)
@@ -1677,6 +1755,9 @@ class SkyDiveRuntime:
                         else:
                             assert bash_cmd is not None
                             await self._emit("bash.started", step=step, command=bash_cmd)
+                            await self._resume_event.wait()
+                            if self._details:
+                                break
                             bash_res = await run_safe_bash(
                                 bash_cmd,
                                 cwd=self.history.session_dir,
@@ -1767,6 +1848,9 @@ class SkyDiveRuntime:
                     "reflection_usage": report.usage,
                 })
 
+                await self._resume_event.wait()
+                if self._details:
+                    continue
                 if decision.task_completed:
                     # If the slow model returned `task_completed=true` WITH a user-facing `say "..."` in
                     # `next_action_plan` (e.g. right after `run_bash` or `recall_history`), deliver that
@@ -1788,8 +1872,9 @@ class SkyDiveRuntime:
                     break
                 active_plan = decision.next_action_plan
 
+            self._accept_details = False
             # Once model output stops, proactively rollover if >= idle watermark & warm-prefill KV cache!
-            if final_status != "stopped":
+            if final_status != "stopped" and not local_action:
                 llm_url = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
                 is_public_wan = bool(llm_url) and not llm_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
                 if (
@@ -1812,7 +1897,7 @@ class SkyDiveRuntime:
                 "total_steps": step,
                 "history_file": str(self.history.history_path),
                 "steps": all_steps,
-                "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
+                "last_reflection": self._last_reflection.model_dump() if self._last_reflection and not local_action else None,
                 "context": self.memory.stats(),
             }
             if acted_any:
@@ -1834,6 +1919,7 @@ class SkyDiveRuntime:
                 "context": self.memory.stats(),
             }
         finally:
+            self._accept_details = False
             if acted_any:
                 self.last_action_finished_at = time.monotonic()
             self._state = "idle"

@@ -298,6 +298,75 @@ class WebSocketStreamingASR:
         return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
 
 
+_DEEPGRAM_DEFAULT_ENDPOINT = "https://api.deepgram.com/v1/listen"
+_DEEPGRAM_DEFAULT_MODEL = "nova-3"
+
+
+def _is_deepgram_endpoint(endpoint: str) -> bool:
+    return "deepgram.com" in (endpoint or "").strip().lower()
+
+
+def _resolve_deepgram_model(model: str) -> str:
+    m = (model or "").strip()
+    if not m or m == "FunAudioLLM/SenseVoiceSmall":
+        return _DEEPGRAM_DEFAULT_MODEL
+    return m
+
+
+class DeepgramASR:
+    """Deepgram REST pre-recorded ASR (`POST /v1/listen` with `Authorization: Token <key>`)."""
+
+    def __init__(self, cfg: ASRConfig, *, http_client: httpx.AsyncClient | None = None):
+        self.cfg = cfg
+        self._owns = http_client is None
+        self._client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(cfg.timeout_s, connect=5.0))
+
+    @property
+    def name(self) -> str:
+        return f"deepgram:{_resolve_deepgram_model(self.cfg.model)}"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        if len(pcm) < 320:
+            return ASREvent(text="", is_final=True, elapsed_ms=0.0)
+        key = self.cfg.api_key()
+        if not key:
+            raise RuntimeError("Deepgram ASR API key missing (set SKYDIVE_ASR_TOKEN)")
+        t0 = time.perf_counter()
+        endpoint = self.cfg.endpoint.strip() if _is_deepgram_endpoint(self.cfg.endpoint) else _DEEPGRAM_DEFAULT_ENDPOINT
+        params: dict[str, str] = {
+            "model": _resolve_deepgram_model(self.cfg.model),
+            "smart_format": "true",
+        }
+        if self.cfg.language:
+            params["language"] = self.cfg.language.strip()
+        headers = {
+            "Authorization": f"Token {key}",
+            "Content-Type": "audio/wav",
+        }
+        resp = await self._client.post(
+            endpoint,
+            params=params,
+            headers=headers,
+            content=pcm_to_wav(pcm, rate),
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Deepgram ASR HTTP {resp.status_code}: {resp.text[:200]}")
+        payload = resp.json()
+        text = ""
+        if isinstance(payload, dict):
+            channels = (payload.get("results") or {}).get("channels") or []
+            if channels and isinstance(channels[0], dict):
+                alts = channels[0].get("alternatives") or []
+                if alts and isinstance(alts[0], dict):
+                    text = str(alts[0].get("transcript") or "").strip()
+        return ASREvent(text=text, is_final=True, elapsed_ms=elapsed_ms)
+
+    async def aclose(self) -> None:
+        if self._owns:
+            await self._client.aclose()
+
+
 class DynamicASR:
     """Hot-swappable ASR dispatcher that follows live `ASRConfig.mode` updates without restart."""
 
@@ -308,16 +377,22 @@ class DynamicASR:
         local_asr: LocalSenseVoiceASR | None = None,
         http_asr: HttpFastASR | None = None,
         ws_asr: WebSocketStreamingASR | None = None,
+        deepgram_asr: DeepgramASR | None = None,
     ):
         self.cfg = cfg
         self._local = local_asr
         self._http = http_asr
         self._ws = ws_asr
+        self._deepgram = deepgram_asr
 
     def _effective_mode(self) -> str:
         mode = (self.cfg.mode or "local").strip().lower()
         if mode == "auto":
-            return "http" if self.cfg.api_key() else "local"
+            if self.cfg.api_key():
+                return "deepgram" if _is_deepgram_endpoint(self.cfg.endpoint) else "http"
+            return "local"
+        if mode == "http" and _is_deepgram_endpoint(self.cfg.endpoint):
+            return "deepgram"
         return mode
 
     @property
@@ -325,6 +400,8 @@ class DynamicASR:
         m = self._effective_mode()
         if m == "local":
             return "local:sensevoice-int8"
+        if m == "deepgram":
+            return f"deepgram:{_resolve_deepgram_model(self.cfg.model)}"
         if m == "ws":
             return f"ws:{self.cfg.model}"
         if m == "mock":
@@ -337,6 +414,10 @@ class DynamicASR:
             if self._local is None:
                 self._local = LocalSenseVoiceASR(self.cfg)
             return self._local
+        if m == "deepgram":
+            if self._deepgram is None:
+                self._deepgram = DeepgramASR(self.cfg)
+            return self._deepgram
         if m == "ws":
             if self._ws is None:
                 self._ws = WebSocketStreamingASR(self.cfg)
@@ -359,6 +440,8 @@ class DynamicASR:
     async def aclose(self) -> None:
         if self._http is not None:
             await self._http.aclose()
+        if self._deepgram is not None:
+            await self._deepgram.aclose()
         if self._local is not None:
             await self._local.aclose()
 
@@ -378,6 +461,6 @@ def make_asr(cfg: ASRConfig) -> FastASR:
     mode = cfg.mode.strip().lower()
     if mode == "mock":
         return MockASR()
-    if mode in ("local", "http", "ws", "auto"):
+    if mode in ("local", "http", "ws", "auto", "deepgram"):
         return DynamicASR(cfg)
     raise ValueError(f"unknown ASR mode: {cfg.mode!r}")

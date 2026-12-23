@@ -3,7 +3,7 @@
 Zero Electron / zero heavy Qt dependency — runs directly on standard Python (`tkinter` + Win32 `ctypes` + `websockets` + `sounddevice`):
   - Full-screen click-through topmost overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST`)
     for on-screen ink (`pen`, `marker`, `label`, `caption`, `clear`) with automatic smooth expiry
-  - Draggable bottom-center dark floating bar (`Listening` / `Working` / `Paused`, Live Mic, Text bar, `Stop`)
+  - Draggable top-center floating companion (`Listening` / `Working` / `Paused`, Live Mic, Text bar, `Stop`)
   - Full `/v1/session` protocol client: 24 kHz live microphone streaming, change-gated screen streaming,
     on-demand `media.frame.request` (`fresh_frame`), and Win32 `SendInput` command execution
 """
@@ -36,6 +36,7 @@ from skydive_agent.actions.windows_executor import (
     enable_windows_dpi_awareness,
     get_windows_primary_bounds,
     is_windows_admin_or_high_integrity,
+    map_windows_coords,
     relaunch_windows_as_admin,
 )
 from skydive_agent.api.skydive_session import resample_pcm16
@@ -43,6 +44,14 @@ from skydive_agent.types import ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_TRACE_UI = os.getenv("MINISKYDIVE_UI_TRACE") == "1"
+
+
+def _trace_ui(event: str) -> None:
+    if _TRACE_UI:
+        print(f"[WIN-UI {time.monotonic():.3f}] {event}", flush=True)
+
+
 _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 _NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
 
@@ -54,6 +63,12 @@ def _clean_ascii_field(raw: str) -> str:
 
 def _detect_dpi_scale(root: Any) -> float:
     """Detect active Windows monitor DPI scale factor (e.g. 1.0, 1.25, 1.5, 1.75, 2.0)."""
+    if sys.platform == "win32" and hasattr(root, "tk"):
+        user = ctypes.windll.user32
+        if hasattr(user,"GetDpiForWindow"):
+            dpi = user.GetDpiForWindow(ctypes.c_void_p(root.winfo_id()))
+            if dpi:
+                return dpi / 96.
     try:
         fpix = getattr(root, "winfo_fpixels", None)
         if callable(fpix):
@@ -88,6 +103,8 @@ def _ensure_loopback_no_proxy() -> None:
 
 
 def _win_settings_path() -> Path:
+    if trial_settings := os.environ.get("MINISKYDIVE_TRIAL_SETTINGS"):
+        return Path(trial_settings)
     if sys.platform == "win32":
         base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "MiniSkydive"
     else:
@@ -321,6 +338,7 @@ class MiniSkydiveWindowsClient:
         else:
             self.tk = tk_module
         self.ws_url = ws_url
+        self.ai_route = None
         self.max_edge = max_edge
         self.jpeg_quality = 58
         self.owns_backend = bool(owns_backend)
@@ -347,8 +365,25 @@ class MiniSkydiveWindowsClient:
         self.dpi_scale = _detect_dpi_scale(self.root)
 
         self._drag_origin = (0, 0)
-        self._build_floating_bar()
-        self._layout_floating_bar()
+        self.companion = None
+        if sys.platform == "win32" and hasattr(self.root, "tk"):
+            from skydive_agent.windows_companion import FloatingCompanion
+
+            self.companion = FloatingCompanion(self, TRANSPARENT_KEY)
+            self.entry = self.companion.entry
+            self.root.protocol("WM_DELETE_WINDOW", self._quit_app)
+            if _TRACE_UI:
+                # Make a borderless diagnostic session discoverable in Alt+Tab.
+                self.root.title("MiniSkydive (UI trace)")
+                self.root.update_idletasks()
+                user = ctypes.windll.user32
+                hwnd = user.GetParent(self.root.winfo_id())
+                style = user.GetWindowLongW(hwnd, -20)
+                user.SetWindowLongW(hwnd, -20, (style & ~0x80) | 0x40000)
+        else:
+            # Basic widgets remain available to X11 and headless console clients.
+            self._build_floating_bar()
+            self._layout_floating_bar()
         self._build_overlay_window()
 
         self._ink_items: list[tuple[list[int], float]] = []
@@ -512,18 +547,22 @@ class MiniSkydiveWindowsClient:
             return False
         return True
 
-    def _on_submit_text(self, _event: Any = None) -> None:
+    def _on_submit_text(self, _event: Any = None) -> bool:
         txt = self.entry.get().strip()
         if not txt:
-            return
+            return False
         if self._post_net("json", {"type": "input.text.append", "data": {"text": txt}}):
             self.entry.delete(0, "end")
-        else:
-            self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
+            return True
+        self._show_caption("Not sent: backend disconnected. Retry after reconnecting.")
+        return False
 
     def _on_stop_clicked(self) -> None:
         self.clear_ink()
-        self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}})
+        if self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}}):
+            _trace_ui("stop requested")
+        else:
+            self._show_caption("Disconnected. Stop could not be confirmed.")
 
     def _wake_live_event(self) -> None:
         ev = self._live_state_event
@@ -535,10 +574,16 @@ class MiniSkydiveWindowsClient:
                 pass
 
     def _apply_status_badge(self, lbl: str) -> None:
+        if self.status_label != lbl:
+            _trace_ui(f"status={lbl} live={self.live_on}")
         self.status_label = lbl
-        self.state_lbl.configure(text=lbl.upper()[:12])
         low = lbl.lower()
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
+        if self.companion:
+            self.task_active = is_work or (self.task_active and low in ("hearing","listening"))
+            self.companion.refresh()
+            return
+        self.state_lbl.configure(text=lbl.upper()[:12])
         if is_work:
             dot_col = "#38BDF8"
         elif low in ("offline", "reconnecting"):
@@ -557,10 +602,15 @@ class MiniSkydiveWindowsClient:
 
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
-        self.mic_btn.configure(
-            text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
-            bg="#1D4ED8" if self.live_on else "#334155",
-        )
+        if self.companion:
+            if self.status_label.lower() in ("offline", "connecting", "reconnecting"):
+                status_hint = None
+            self.companion.refresh()
+        else:
+            self.mic_btn.configure(
+                text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
+                bg="#1D4ED8" if self.live_on else "#334155",
+            )
         if status_hint and not self.task_active:
             self._apply_status_badge(status_hint)
         self._wake_live_event()
@@ -622,6 +672,12 @@ class MiniSkydiveWindowsClient:
             self.ui_queue.put(("status", "Offline"))
             self.ui_queue.put(("say", f"Saved locally — local runtime is offline ({http_base}). Please relaunch MiniSkydive."))
             return False, err_msg
+
+    def _open_ai_keys(self) -> None:
+        from skydive_agent.windows_provider_dialog import show_provider_dialog
+
+        self._sync_runtime_config_from_backend()
+        show_provider_dialog(self)
 
     def _open_settings_dialog(self) -> None:
         tk = self.tk
@@ -716,7 +772,8 @@ class MiniSkydiveWindowsClient:
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=18)
         tk.Radiobutton(asr_row, text="Local", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(asr_row, text="Deepgram (VI)", variable=asr_mode_var, value="deepgram", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "windows")
@@ -843,6 +900,8 @@ class MiniSkydiveWindowsClient:
     def clear_ink(self) -> None:
         self.canvas.delete("all")
         self._ink_items.clear()
+        if self.companion:
+            self.companion.clear_caption()
         self._caption_ids.clear()
         self._caption_expiry = 0.0
         self._cursor_item_ids.clear()
@@ -862,9 +921,23 @@ class MiniSkydiveWindowsClient:
             return
         tx = float(max(0, min(self.screen_w - 1, int(px))))
         ty = float(max(0, min(self.screen_h - 1, int(py))))
+        if self.companion:
+            # cursor.move and computer.commands describe the same action.
+            # Keep the original trajectory when their pixel rounding differs.
+            if (self._cursor_item_ids and self._cursor_verb == verb
+                    and abs(tx-self._cursor_target[0]) <= 1 and abs(ty-self._cursor_target[1]) <= 1):
+                self._cursor_expiry = time.monotonic() + 5.0
+                return
+            self._cursor_start = self._cursor_pos
+            self._cursor_since = time.monotonic()
+            self._cursor_frames = 0
+            self.overlay_win.lift()
+            _trace_ui(f"pointer start verb={verb} target={tx:.0f},{ty:.0f}")
+            dx, dy = tx - self._cursor_pos[0], ty - self._cursor_pos[1]
+            self._cursor_duration = min(.60, .16 + (dx*dx + dy*dy)**.5 / self._sp(3300))
         self._cursor_target = (tx, ty)
         self._cursor_verb = verb
-        self._cursor_expiry = time.monotonic() + 3.2
+        self._cursor_expiry = time.monotonic() + 5.0
         self._render_virtual_cursor_step()
 
     def _render_virtual_cursor_step(self) -> None:
@@ -872,6 +945,19 @@ class MiniSkydiveWindowsClient:
             return
         cx, cy = self._cursor_pos
         tx, ty = self._cursor_target
+        if self.companion:
+            # Move only the image on the click-through overlay. No system cursor calls.
+            t = min(1., (time.monotonic() - self._cursor_since) / self._cursor_duration)
+            ease = 1. - (1. - t)**3
+            sx, sy = self._cursor_start
+            x, y = (tx, ty) if t >= 1 else (sx + (tx - sx)*ease, sy + (ty - sy)*ease)
+            self._cursor_pos = (x, y)
+            self.companion.draw_pointer(round(x), round(y))
+            self._cursor_frames += 1
+            if _TRACE_UI and (x, y) == (tx, ty):
+                _trace_ui(f"pointer arrived frames={self._cursor_frames} "
+                          f"mapped={self.canvas.winfo_ismapped()} bbox={self.canvas.bbox(self._cursor_item_ids[-1])}")
+            return
         nx = cx + (tx - cx) * 0.45
         ny = cy + (ty - cy) * 0.45
         if abs(tx - nx) < 1.0 and abs(ty - ny) < 1.0:
@@ -910,6 +996,9 @@ class MiniSkydiveWindowsClient:
             self.canvas.delete(cid)
         self._caption_ids.clear()
         if not text.strip():
+            return
+        if self.companion:
+            self.companion.caption(text,ttl_ms/1000.)
             return
         cx = self.screen_w // 2
         cy = self.screen_h - 148
@@ -1010,15 +1099,28 @@ class MiniSkydiveWindowsClient:
                 kind, payload = self.ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if kind == "status":
+            if kind == "finished":
+                self.task_active = False
+                if self.companion:
+                    self.companion.refresh()
+            elif kind == "status":
                 self._apply_status_badge(str(payload))
             elif kind == "live_state":
                 if isinstance(payload, dict):
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
                 else:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
+            elif kind.startswith("local."):
+                from skydive_agent.windows_picker import update_picker
+                update_picker(self, kind, payload)
             elif kind == "ink":
                 self._apply_ink(payload)
+            elif kind == "transcript":
+                text, final = payload
+                if self.companion:
+                    self.companion.caption(text,partial=not final,transcript=True)
+                else:
+                    self._show_caption(text)
             elif kind == "say":
                 self._show_caption(str(payload), 7000)
             elif kind == "ripple":
@@ -1044,7 +1146,7 @@ class MiniSkydiveWindowsClient:
         if self._cursor_item_ids and now < self._cursor_expiry:
             cx, cy = self._cursor_pos
             tx, ty = self._cursor_target
-            if abs(tx - cx) >= 1.0 or abs(ty - cy) >= 1.0:
+            if (cx, cy) != (tx, ty):
                 self._render_virtual_cursor_step()
         elif self._cursor_item_ids and now >= self._cursor_expiry:
             self._clear_virtual_cursor()
@@ -1058,7 +1160,8 @@ class MiniSkydiveWindowsClient:
             self._refresh_overlay_platform_mask()
 
         if not self.stop_flag.is_set():
-            self.root.after(40, self._ui_tick)
+            moving = self._cursor_item_ids and self._cursor_pos != self._cursor_target
+            self.root.after(15 if moving else 40, self._ui_tick)
 
     def _hydrate_saved_settings_to_backend(self) -> None:
         saved = _load_saved_win_settings()
@@ -1121,6 +1224,7 @@ class MiniSkydiveWindowsClient:
             return
         if not isinstance(cfg, dict):
             return
+        self.ai_route = cfg.get("ai_route")
         if isinstance(cfg.get("virtual_cursor"), bool):
             self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
         cap = cfg.get("capture")
@@ -1162,7 +1266,7 @@ class MiniSkydiveWindowsClient:
                             "modes": ["drive", "dry-run"],
                             "drive_consent": True,
                             "live": bool(self.live_on),
-                            "capabilities": ["fresh_frame", "virtual_cursor"],
+                            "capabilities": ["fresh_frame", "virtual_cursor", "local_picker"],
                             "displays": [{
                                 "id": 1,
                                 "width_pt": self.screen_w,
@@ -1336,8 +1440,14 @@ class MiniSkydiveWindowsClient:
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                            elif etype in ("local.results", "local.progress", "local.dismiss"):
+                                self.ui_queue.put((etype, d))
+                            elif etype == "task.outcome":
+                                self.ui_queue.put(("finished", None))
+                                _trace_ui(f"backend outcome={d.get('outcome')} reason={d.get('reason')}")
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
+                                _trace_ui(f"backend live={on_val}")
                                 self.live_on = on_val
                                 if self._live_state_event is not None:
                                     self._live_state_event.set()
@@ -1353,7 +1463,7 @@ class MiniSkydiveWindowsClient:
                             elif etype == "live.transcript":
                                 t_txt = str(d.get("text") or "").strip()
                                 if t_txt:
-                                    self.ui_queue.put(("say", f"🎙 {t_txt}"))
+                                    self.ui_queue.put(("transcript", (t_txt, bool(d.get("final", True)))))
                             elif etype == "ink.draw":
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
@@ -1362,8 +1472,8 @@ class MiniSkydiveWindowsClient:
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
                                 if isinstance(nx_val, (int, float)) and isinstance(ny_val, (int, float)):
-                                    cx = int(float(nx_val) * self.screen_w)
-                                    cy = int(float(ny_val) * self.screen_h)
+                                    cx = round(float(nx_val) * (self.screen_w - 1))
+                                    cy = round(float(ny_val) * (self.screen_h - 1))
                                     self.ui_queue.put(("cursor", (cx, cy, str(d.get("verb") or "move"))))
                             elif etype == "error":
                                 err_msg = str(d.get("message") or "").strip()
@@ -1408,8 +1518,11 @@ class MiniSkydiveWindowsClient:
                                         tgt = item.get("target")
                                         f_ref = latest_sent_frame["frame"]
                                         if tgt and f_ref and f_ref.width > 0:
-                                            rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
-                                            ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
+                                            rx, ry = map_windows_coords(
+                                                tgt.get("x", 0), tgt.get("y", 0), frame=f_ref,
+                                                primary_bounds=(0, 0, self.screen_w, self.screen_h),
+                                                coord_space="pixel",
+                                            )
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
                                             if parsed.verb in ("click", "double_click", "right_click", "drag"):
                                                 self.ui_queue.put(("ripple", (rx, ry)))
@@ -1430,6 +1543,7 @@ class MiniSkydiveWindowsClient:
             finally:
                 self.out_queue = None
             if not self.stop_flag.is_set():
+                self.ui_queue.put(("local.dismiss", {}))
                 self.ui_queue.put(("status", "Reconnecting"))
                 await asyncio.sleep(1.5)
 
@@ -1529,12 +1643,15 @@ def main() -> None:
     args = ap.parse_args()
     http_console = args.url.replace("wss://", "https://").replace("ws://", "http://").split("/v1/")[0] + "/console"
     tk_mod, _ = _load_tk_or_fallback(http_console)
-    MiniSkydiveWindowsClient(
+    client = MiniSkydiveWindowsClient(
         args.url,
         max_edge=args.max_edge,
         tk_module=tk_mod,
         owns_backend=bool(args.owns_backend),
-    ).run()
+    )
+    if os.getenv("MINISKYDIVE_START_MUTED") == "1":
+        client._apply_live_state(False)
+    client.run()
 
 
 if __name__ == "__main__":

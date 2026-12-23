@@ -34,7 +34,10 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
         "stroke_hint": "in-app mouse-drag brush stroke inside Paint/whiteboards only",
         "platform_tips": (
             'Windows tips: use `open_app "App Name"` directly instead of pressing the Windows key / Start search; '
-            "use `ctrl+...` shortcuts (not `cmd+...`); "
+            'For installed apps (including Vietnamese "bật app" or "mở ứng dụng"), use open_app with the '
+            'Start menu display name, e.g. open_app "ChatGPT". Never substitute the website for a desktop '
+            'app, even after an error. If the requested app is unavailable, tell the user. '
+            "Use `ctrl+...` shortcuts (not `cmd+...`); "
             'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing. '
             "Keep `wait` short (300–1500 ms)."
         ),

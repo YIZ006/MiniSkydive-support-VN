@@ -63,8 +63,8 @@ dry_run = false
 post_action_settle_ms = 180
 post_action_fresh_timeout_ms = 400
 auto_capture_screen = true
-# Continuous visual screen-change trigger (audio + vision dual-driven)
-proactive_screen_watch = true
+# Continuous visual screen-change trigger (set true only if you want proactive LLM checks on every screen change)
+proactive_screen_watch = false
 watch_min_interval_s = 0.6
 watch_min_change_ratio = 0.03
 watch_post_action_cooldown_s = 0.8

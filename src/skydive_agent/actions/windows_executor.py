@@ -27,6 +27,7 @@ from typing import Any
 from PIL import Image
 
 from ..types import ActionCommand, ActionResult, ScreenFrame
+from .windows_launch import packaged_target
 
 SYNTHETIC_WIN_TAG = 0x534B5944  # "SKYD"
 _LAST_SYNTHETIC_ESC_AT: float = 0.0
@@ -151,6 +152,8 @@ EXTENDED_VKS = {
 }
 
 WINDOWS_APP_ALIASES: dict[str, str] = {
+    "chat gpt": "ChatGPT",
+    "chatgpt desktop": "ChatGPT",
     "chrome": "chrome",
     "google chrome": "chrome",
     "谷歌浏览器": "chrome",
@@ -1146,27 +1149,26 @@ class WindowsExecutor:
                 await asyncio.sleep(self.app_open_wait_ms / 1000.0)
             return
 
-        target: str | None = shutil.which(mapped)
+        # Start menu Store apps may have neither a .lnk nor an executable on PATH.
+        # Prefer the native ChatGPT package even if a browser shortcut has the same name.
+        is_chatgpt = mapped.casefold().removesuffix(".exe") == "chatgpt"
+        target = await asyncio.to_thread(packaged_target, mapped) if is_chatgpt else None
+        if not target:
+            target = shutil.which(mapped)
         if not target and not mapped.lower().endswith(".exe"):
             target = shutil.which(mapped + ".exe")
-        if not target:
+        if not target and not is_chatgpt:
+            target = await asyncio.to_thread(packaged_target, cleaned)
+        if not target and not is_chatgpt:
             target = _find_windows_shortcut(mapped) or _find_windows_shortcut(cleaned)
-
-        if target:
-            os.startfile(target)  # type: ignore[attr-defined]
-        else:
-            proc = await asyncio.create_subprocess_exec(
-                "cmd.exe",
-                "/c",
-                "start",
-                "",
-                mapped,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            rc = await proc.wait()
-            if rc != 0:
-                raise RuntimeError(f"Failed to open Windows application {raw_name!r}")
+        # ShellExecute also resolves App Paths and local documents. Never pass
+        # unrecognized names to cmd.exe or wait for an app process to exit.
+        if not target and is_chatgpt:
+            raise RuntimeError("Không tìm thấy ứng dụng ChatGPT trên Windows. Kiểm tra trong Start.")
+        try:
+            os.startfile(target or mapped)  # type: ignore[attr-defined]
+        except OSError as exc:
+            raise RuntimeError(f"Windows không mở được {cleaned!r}: {exc}") from exc
         if self.app_open_wait_ms > 0:
             await asyncio.sleep(self.app_open_wait_ms / 1000.0)
 
@@ -1201,8 +1203,17 @@ class WindowsExecutor:
                 ms = max(0, min(2_000, int(cmd.args.get("ms", 200))))
                 await asyncio.sleep(ms / 1000.0)
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+            if verb == "minecraft_tree":
+                from .minecraft_tree import approach_tree
+                await approach_tree(self)
+                return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000)
             if verb == "open_app":
-                await self._open_app(str(cmd.args.get("text", "")))
+                if cmd.args.get("lookup"):
+                    from .windows_search import open_named
+                    await open_named(cmd.args["text"], cmd.args["lookup"], WINDOWS_APP_ALIASES,
+                                     getattr(self, "local_picker", None), cmd.args.get("select_only", False))
+                else:
+                    await self._open_app(str(cmd.args.get("text", "")))
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
             if verb == "open_url":
                 await self._open_url(str(cmd.args.get("text", "")))

@@ -28,6 +28,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
+from ..llm.provider_router import ProviderRouter
 from ..agent.runtime import SkyDiveRuntime
 from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
@@ -191,6 +192,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 "url": rt.cfg.llm.base_url,
                 "model": rt.cfg.llm.model,
                 "has_token": bool(rt.cfg.llm.api_key()),
+                "ai_route": rt.llm.status() if isinstance(rt.llm, ProviderRouter) else None,
                 "asr_has_token": bool(rt.cfg.asr.api_key()),
                 "virtual_cursor": bool(rt.cfg.agent.virtual_cursor),
                 "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
@@ -205,6 +207,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "mode": rt.cfg.asr.mode,
                     "endpoint": rt.cfg.asr.endpoint,
                     "model": rt.cfg.asr.model,
+                    "language": rt.cfg.asr.language,
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
                 "capture": {
@@ -240,6 +243,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             ("asr_url", "endpoint"),
             ("asr_endpoint", "endpoint"),
             ("asr_model", "model"),
+            ("asr_language", "language"),
             ("asr_token", "api_key"),
             ("asr_api_key", "api_key"),
         ):
@@ -294,6 +298,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 r.cfg.asr.endpoint = asr_in["endpoint"].strip()
             if isinstance(asr_in.get("model"), str) and asr_in["model"].strip():
                 r.cfg.asr.model = asr_in["model"].strip()
+            if isinstance(asr_in.get("language"), str):
+                r.cfg.asr.language = asr_in["language"].strip()
             if isinstance(asr_in.get("api_key"), str):
                 val = asr_in["api_key"].strip()
                 r.cfg.asr.api_key_value = val

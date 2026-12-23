@@ -12,15 +12,39 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Protocol
 
 import httpx
 
 from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
+
+
+class RateLimited(RuntimeError):
+    """A provider rejected this request. Never include request headers or response bodies."""
+
+    def __init__(self, retry_after: str | None = None):
+        seconds = 60.0
+        if retry_after:
+            try:
+                seconds = float(retry_after)
+            except ValueError:
+                try:
+                    seconds = parsedate_to_datetime(retry_after).timestamp() - time.time()
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass
+        self.seconds = max(1, math.ceil(seconds)) if math.isfinite(seconds) else 60
+        super().__init__(f"HTTP 429: rate limited, retry in {self.seconds}s")
+
+    @classmethod
+    def check(cls, response: httpx.Response) -> None:
+        if response.status_code == 429:
+            raise cls(response.headers.get("Retry-After"))
 
 
 def _ensure_loopback_no_proxy() -> None:
@@ -239,6 +263,7 @@ class UnifiedDualModeLLM:
             yielded_any = False
             try:
                 async with self._client.stream("POST", self._endpoint(), headers=self._headers(), json=payload) as resp:
+                    RateLimited.check(resp)
                     if resp.status_code == 409 and attempt == 0:
                         raw_err = await resp.aread()
                         try:
@@ -266,6 +291,12 @@ class UnifiedDualModeLLM:
                         except json.JSONDecodeError:
                             continue
                         if ev.get("error") is not None:
+                            error = ev["error"]
+                            if isinstance(error, dict) and (
+                                str(error.get("code")) in ("429", "rate_limit_exceeded", "rate_limit_error")
+                                or error.get("status") == "RESOURCE_EXHAUSTED"
+                            ):
+                                raise RateLimited(resp.headers.get("Retry-After"))
                             # Normal stream completion would flush a potentially truncated action.
                             raise RuntimeError("Fast action LLM stream error")
                         if isinstance(ev.get("usage"), dict):
@@ -297,6 +328,7 @@ class UnifiedDualModeLLM:
             payload = self.build_low_reflect_payload(wire_msgs)
             try:
                 resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
+                RateLimited.check(resp)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 if self._activate_fallback(type(exc).__name__):
                     force_keys = None
@@ -345,6 +377,7 @@ class UnifiedDualModeLLM:
             rescue_payload["max_tokens"] = 512
             rescue_payload["response_format"] = {"type": "json_object"}
             r2 = await self._client.post(self._endpoint(), headers=self._headers(), json=rescue_payload)
+            RateLimited.check(r2)
             if r2.status_code < 400:
                 c2 = r2.json().get("choices") or []
                 m2 = c2[0].get("message") if c2 else {}
@@ -374,6 +407,7 @@ class UnifiedDualModeLLM:
 
         async def _send(payload: dict[str, Any]) -> None:
             resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
+            RateLimited.check(resp)
             if resp.status_code >= 400:
                 raise RuntimeError(f"Prefill HTTP {resp.status_code}: {resp.text[:200]}")
 
