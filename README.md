@@ -4,7 +4,11 @@
 
 **MiniSkydive-support-VN** is a Windows 10/11 desktop voice-and-vision companion with native Vietnamese voice support, persistent multi-monitor screen annotations, local app/file launching, and an AI-ready 1-shot setup guide.
 
-**Using ChatGPT / Claude / Antigravity / Cursor to install?** Give your AI assistant [`SETUP_FOR_AI.md`](SETUP_FOR_AI.md) (or this repository URL) — it contains the exact install steps and will ask you **only** for the required API key(s).
+## [Tải MiniSkydive VN 1.0.0 cho Windows x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.0.0/MiniSkydive-VN-1.0.0-x64.msi)
+
+Chạy bộ cài MSI, sau đó mở **MiniSkydive VN** từ Start. Bản cài đã gồm Python và dịch vụ chạy trên máy. Nhập ít nhất một khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ tiếng Việt. Nhập thêm khóa **Deepgram** để dùng mic. Các dịch vụ AI cần kết nối mạng và có thể tính phí theo tài khoản.
+
+Xem [hướng dẫn và cách kiểm tra SHA-256](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy. Các bước cài từ mã nguồn nằm bên dưới.
 
 ---
 
@@ -20,7 +24,7 @@
 
 ---
 
-## Required APIs (Only What You Need — No External MCP Required)
+## API setup for the source launcher
 
 | Purpose | Required? | Where to Get Key | Recommended Config |
 | :--- | :--- | :--- | :--- |
@@ -30,7 +34,7 @@
 
 ---
 
-## Quick Start (Windows 10/11)
+## Quick Start from source (Windows 10/11)
 
 Requirements: **Python 3.11 or 3.12**, Git.
 

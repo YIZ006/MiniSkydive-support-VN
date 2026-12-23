@@ -35,6 +35,9 @@ def _path(provider: str) -> Path:
 
 
 def read_key(provider: str) -> str:
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
+        from ..windows_setup import load_profile
+        return load_profile().get(provider, "")
     if sys.platform == "win32" and os.getenv("LOCALAPPDATA"):
         try:
             return _protect(_path(provider).read_bytes(), decrypt=True).decode("ascii")
@@ -69,4 +72,3 @@ if __name__ == "__main__":
     if read_key(name) != key:
         raise SystemExit("Key could not be verified")
     print(f"{name} key saved and verified with Windows DPAPI.")
-

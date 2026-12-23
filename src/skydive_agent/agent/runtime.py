@@ -11,6 +11,7 @@ import inspect
 import io
 import math
 import os
+import re
 import time
 from typing import Any, Awaitable, Callable
 
@@ -43,6 +44,17 @@ from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
 _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
+
+
+def _screen_arrow_request(goal: str) -> bool:
+    """An arrow pointing at a visible UI element belongs on the overlay."""
+    return bool(
+        re.search(r"\b(mũi tên|arrow)\b", goal, re.I)
+        and re.search(r"\b(chỉ vào|trỏ vào|chỉ tới|point(?:ing)? (?:at|to))\b", goal, re.I)
+        and not re.search(r"\b(paint|photoshop|figma|powerpoint|canvas|mở|open|tạo tệp|save as)\b", goal, re.I)
+    )
+
+
 _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
 })
@@ -90,6 +102,7 @@ class SkyDiveRuntime:
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
+        self.initial_frame_pull = False
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -942,7 +955,9 @@ class SkyDiveRuntime:
             await self._emit("task.started", goal=goal, source=source)
 
         # Capture/prepare initial screenshot for this turn
-        if instant_cmd:
+        pull_initial = self.initial_frame_pull and not (instant_cmd or proactive_watch or early_partial)
+        screen_arrow = not (instant_cmd or proactive_watch or early_partial) and self._resolved_target() == "windows" and _screen_arrow_request(goal)
+        if instant_cmd or pull_initial:
             initial_frame = None
         elif proactive_watch and watch_frame is not None:
             compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
@@ -1011,6 +1026,13 @@ class SkyDiveRuntime:
             return 0
 
         try:
+            if pull_initial:
+                # The muted client sends one startup baseline. Never ground a new
+                # request in that cache. Run in the task, outside the WS reader.
+                fresh = await self._fresh_frame_provider(self._frame_seq + 1)
+                if fresh is None:
+                    raise RuntimeError("Không lấy được ảnh màn hình mới. Mở lại trang cần xem rồi thử lại.")
+                initial_frame = self._store_captured_frame(fresh, "initial")
             while step < self.cfg.agent.max_steps_per_task or self._details:
                 if self._details:
                     goal += "\nConfirmed user additions (in order):\n- " + "\n- ".join(self._details)
@@ -1213,6 +1235,15 @@ class SkyDiveRuntime:
                     )
                     recalled_history = ""
 
+                if screen_arrow:
+                    fast_user_text += (
+                        "\nAnnotate the LAST attached screenshot only. Do not search history or operate the OS. "
+                        "Use screenshot pixels. Draw the shaft with pen X1 Y1 X2 Y2 color=red width=5, "
+                        "the two sides of the arrowhead with pen X3 Y3 X2 Y2 X4 Y4 color=red width=5, "
+                        "and any requested label X Y \"text\" color=white size=18 bg=on. "
+                        "Use the requested color, put the tip close to the target without covering the text, "
+                        "and emit all lines before done. If missing, say what to show once and end."
+                    )
                 latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 if latest_attached is not None:
                     self._last_visual_seq_seen = latest_attached.seq
@@ -1243,6 +1274,9 @@ class SkyDiveRuntime:
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                     action_messages = self.memory.messages()
 
+                if screen_arrow:
+                    # Earlier tasks may contain screenshots of unrelated windows.
+                    action_messages = [action_messages[0], action_messages[-1]]
                 parser = LineActionParser()
                 raw_chunks: list[str] = []
                 step_results: list[ActionResult] = []
@@ -1255,6 +1289,8 @@ class SkyDiveRuntime:
                             return
                         await self._resume_event.wait()
                         if self._cancel_event.is_set() or self._details:
+                            continue
+                        if screen_arrow and cmd.verb not in ("pen", "marker", "label", "say", "done"):
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
                             res = ActionResult(
@@ -1500,6 +1536,13 @@ class SkyDiveRuntime:
                                       "actions": [r.to_dict() for r in step_results], "reflection": None})
                     continue
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
+                if screen_arrow and not had_overlay:
+                    if not any(r.command.verb == "say" for r in step_results):
+                        await self.executor.execute(parse_action_line(
+                            'say "Mình chưa xác định được vị trí. Hãy hiển thị mục cần đánh dấu trên màn hình chính."'
+                        ), self._latest_frame)
+                    final_status = "paused"
+                    break
                 fast_stopped = (
                     (not step_results)
                     or fast_emitted_done
