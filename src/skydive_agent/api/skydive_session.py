@@ -346,6 +346,11 @@ class _SkydiveWireExecutor:
         if verb in _OVERLAY_VERBS:
             use_frame = self._session.latest_app_frame or frame
             payload = _ink_payload(cmd, use_frame, self._session.runtime.cfg.agent.coord_space, model_frame=frame)
+            if (verb == "pen" and cmd.raw.lower().startswith(("ellipse ", "circle "))
+                    and self._session._resolved_target() == "windows"):
+                goal = getattr(self._session.runtime, "_current_goal", "") or ""
+                if re.search(r"\b(?:khoanh|vòng tròn|quanh chữ|circle)\b", goal, re.I):
+                    payload["outline_goal"] = goal[:500]
             await self._session.emit("ink.draw", **payload)
             if verb == "caption":
                 self._session.append_task_note(cmd.args["text"])
@@ -1373,6 +1378,11 @@ class SkydiveAppSession:
             caps = d.get("capabilities")
             if isinstance(caps, list):
                 self.client_capabilities = {str(c) for c in caps if isinstance(c, str)}
+            # Poll Esc exactly once, next to SendInput when the Windows
+            # companion supports it. Older clients retain the server monitor.
+            if sys.platform == "win32" and "physical_esc" in self.client_capabilities and self._esc_monitor:
+                self._esc_monitor.stop()
+                self._esc_monitor = None
             self.runtime.initial_frame_pull = (
                 self._resolved_target() == "windows" and self.mode == "drive"
                 and "fresh_frame" in self.client_capabilities
@@ -1390,6 +1400,11 @@ class SkydiveAppSession:
                 decider=f"low-think-json({self.runtime.cfg.llm.reflect_reasoning_effort})",
             )
             await self.emit("computer.label.updated", label=self.status_label)
+            return
+
+        if etype == "input.physical_esc":
+            if "physical_esc" in self.client_capabilities:
+                self._on_global_esc(d.get("double") is True)
             return
 
         if etype == "media.frame.meta":
@@ -1707,7 +1722,7 @@ class SkydiveAppSession:
             print(f"[ASR] Background prewarm warning: {exc}", flush=True)
 
     def _on_global_esc(self, is_double: bool) -> None:
-        """Called on the asyncio loop when the user presses physical Esc on macOS."""
+        """Called on the asyncio loop for a physical Escape from either monitor."""
         busy = (not self.runtime.is_idle) or (self._asr_in_flight > 0)
         if not busy and not is_double:
             return

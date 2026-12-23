@@ -5,12 +5,50 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from functools import lru_cache
 import math
+import os
 import struct
 import re
 import unicodedata
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+
+def restore_stack(user, handles):
+    """Repair a covered HUD, front to back. Never activate, move or show a window."""
+    foreground = user.GetForegroundWindow()
+    if not foreground or not handles:
+        return
+    pid = wt.DWORD()
+    user.GetWindowThreadProcessId(wt.HWND(foreground), ct.byref(pid))
+    if pid.value == os.getpid():
+        return  # Mini's menus, editor and settings own their stacking order.
+    topmost = 0x0008
+    missing = {h for h in handles if user.IsWindowVisible(wt.HWND(h))}
+    if not missing:
+        return
+    layers = [h for h in handles if h in missing]
+    if all(user.GetWindowLongW(wt.HWND(h), -20) & topmost for h in layers):
+        if not user.GetWindowLongW(wt.HWND(foreground), -20) & topmost:
+            return
+        # A fullscreen window can also be TOPMOST. The flag alone does not
+        # tell us which window is in front. Bound the walk if the list changes.
+        current = foreground
+        for _ in range(96):
+            current = user.GetWindow(wt.HWND(current), 3)  # GW_HWNDPREV
+            if not current:
+                break
+            missing.discard(current)
+            if not missing:
+                return
+    if user.GetForegroundWindow() != foreground:
+        return
+    after = -1  # HWND_TOPMOST
+    for h in layers:
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+        if not user.SetWindowPos(wt.HWND(h), wt.HWND(after), 0, 0, 0, 0, 0x213):
+            break
+        after = h
 
 
 class Surface:
@@ -22,6 +60,8 @@ class Surface:
         u.CreateWindowExW.restype = wt.HWND
         u.GetParent.restype = wt.HWND
         u.GetAncestor.restype = wt.HWND
+        u.GetWindow.restype = wt.HWND
+        u.GetForegroundWindow.restype = wt.HWND
         self.owner = wt.HWND(u.GetAncestor(wt.HWND(root.winfo_id()),2))
         self.map_id = root.bind("<Map>",self.mapped,add="+")
         self.hwnd = wt.HWND(u.CreateWindowExW(
@@ -109,10 +149,64 @@ def smooth(t):
 
 @lru_cache(24)
 def face(size, bold=False):
+    for name in (("seguisb.ttf", "tahomabd.ttf") if bold else ("segoeui.ttf", "tahoma.ttf")):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.truetype("DejaVuSans.ttf", size)
+
+
+def display_text(text):
+    """Keep Vietnamese accents, tabs, line breaks and emoji joiners intact."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff")
+    return unicodedata.normalize("NFC", re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text))
+
+
+@lru_cache(32)
+def _extra_face(name, size):
     try:
-        return ImageFont.truetype("seguisb.ttf" if bold else "segoeui.ttf", size)
+        return ImageFont.truetype(name, size)
     except OSError:
-        return ImageFont.truetype("DejaVuSans.ttf", size)
+        return None
+
+
+@lru_cache(2048)
+def _font_for(char, size):
+    """Pillow has no Windows font linking. Compare to the font's missing glyph."""
+    primary = face(size)
+    if ord(char) < 0x2000:
+        return primary
+    for name in (None, "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf", "msgothic.ttc"):
+        font = primary if name is None else _extra_face(name, size)
+        if font and bytes(font.getmask(char)) != bytes(font.getmask("\u0378")):
+            return font
+    return primary
+
+
+class CaptionFont:
+    def __init__(self, size):
+        self.size = size
+        self.primary = face(size)
+
+    def runs(self, text):
+        if not text:
+            return
+        if text.isascii():
+            yield self.primary, text
+            return
+        font, run = None, []
+        for part in clusters(text):
+            selected = _font_for(part[0], self.size)
+            if run and selected is not font:
+                yield font, "".join(run)
+                run = []
+            font = selected
+            run.append(part)
+        yield font, "".join(run)
+
+    def getlength(self, text):
+        return sum(f.getlength(run) for f, run in self.runs(text))
 
 
 @lru_cache(96)
@@ -161,7 +255,16 @@ def stretch(caps,w,pad):
     return im
 
 
-def plate(w, h, pad, phase, focus, active, radius=None):
+EDITOR_FILL = "#202533"
+
+
+@lru_cache(12)
+def _editor_mask(w, h, radius):
+    fill = mask(w, h, radius, max(2, round(radius * .16)))
+    return fill.filter(ImageFilter.GaussianBlur(max(.6, radius * .065)))
+
+
+def plate(w, h, pad, phase, focus, active, radius=None, *, editing=False):
     """4x spatial coverage, including the outside edge. No colour key on the artwork."""
     radius = radius or h/2
     edge = mask(w, h, radius)
@@ -184,6 +287,11 @@ def plate(w, h, pad, phase, focus, active, radius=None):
     glow.putalpha(stretch(light,w,pad).point(lambda a:a*(.10+.21*focus+.06*active)))
     result.alpha_composite(glow)
     result.alpha_composite(rgb, (pad,pad))
+    if editing:
+        # The native Tk editor is a separate window. Give the whole pill
+        # one continuous interior in input mode, including behind the IME.
+        # Keep the animated rim and feather the transition inside its edge.
+        result.paste(EDITOR_FILL, (pad, pad, pad+w, pad+h), _editor_mask(w, h, radius))
     return result
 
 
@@ -270,19 +378,19 @@ def wrap_lines(text, font, cap):
 
 
 def bubble(flow, width, sp):
-    font = face(sp(15))
+    font = CaptionFont(sp(15))
     cap = width-sp(32)
     key = (len(flow.parts),cap,sp(15))
     if flow.layout_key != key:
-        flow.layout = wrap_lines("".join(flow.parts),font,cap)
+        flow.layout = wrap_lines(display_text("".join(flow.parts)).expandtabs(4),font,cap)
         flow.layout_key = key
-    length = len(flow.visible())
+    length = len(display_text(flow.visible()).expandtabs(4))
     rows = [(line[:length-offset],line) for offset,line in flow.layout if offset<=length]
     if flow.preview:
-        rows.extend((line,line) for _,line in wrap_lines(flow.preview,font,cap))
+        rows.extend((line,line) for _,line in wrap_lines(display_text(flow.preview).expandtabs(4),font,cap))
     rows = rows[-7:]
     lines = [shown for shown,_ in rows]
-    line_h = max(sp(21),sum(font.getmetrics()))
+    line_h = max(sp(21),sum(font.primary.getmetrics()))
     w = min(width, max(sp(105), math.ceil(max(font.getlength(full) for _,full in rows))+sp(32)))
 
 
@@ -294,5 +402,9 @@ def bubble(flow, width, sp):
     im.alpha_composite(fill,(pad,pad))
     draw = ImageDraw.Draw(im)
     for i,line in enumerate(lines):
-        draw.text((pad+sp(15),pad+sp(9)+i*line_h),line,font=font,fill="#f5f8ff")
+        x = pad+sp(15)
+        baseline = pad+sp(9)+i*line_h+font.primary.getmetrics()[0]
+        for selected, run in font.runs(line):
+            draw.text((round(x), baseline), run, anchor="ls", font=selected, fill="#f5f8ff")
+            x += selected.getlength(run)
     return im

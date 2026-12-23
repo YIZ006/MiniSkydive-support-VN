@@ -79,13 +79,12 @@ def _unquote(s: str) -> str:
     t = s.strip()
     if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'"):
         inner = t[1:-1]
-        return (
-            inner.replace('\\"', '"')
-            .replace("\\'", "'")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
-            .replace("\\\\", "\\")
-        )
+        # A model may send an ordinary drive path, while the wire sends a
+        # JSON-escaped one. Decode once so a literal \test never becomes Tab.
+        if re.match(r"^[A-Za-z]:\\(?!\\)", inner):
+            return inner
+        escapes = {'"': '"', "'": "'", "\\": "\\", "n": "\n", "t": "\t", "r": "\r"}
+        return re.sub(r"""\\(["'\\ntr])""", lambda m: escapes[m[1]], inner)
     return t
 
 
@@ -407,8 +406,22 @@ class LineActionParser:
     def __init__(self) -> None:
         self._buf = ""
         self._dsml_buf = ""
+        self._typing = ""
 
     def _consume_line(self, line: str) -> list[ActionCommand]:
+        # A physical newline inside a quoted type payload is data, including
+        # when the next line looks like a command. Never dispatch a fragment.
+        line = self._typing + line.removesuffix("\r")
+        self._typing = ""
+        if not self._dsml_buf:
+            clean = _clean_line(line)
+            m = re.match(r"""^type\s+(["'])""", clean, re.I)
+            if m:
+                tail = clean[m.end():]
+                end = len(tail) - 1
+                if end < 0 or tail[end] != m[1] or (end - len(tail[:end].rstrip("\\"))) % 2:
+                    self._typing = line + "\n"
+                    return []
         s = line.strip()
         if not s:
             return []
@@ -442,6 +455,7 @@ class LineActionParser:
         if self._buf.strip():
             out.extend(self._consume_line(self._buf))
             self._buf = ""
+        self._typing = ""
         if self._dsml_buf.strip():
             for m in _DSML_BLOCK_INVOKE_RE.finditer(self._dsml_buf):
                 synthesized = _dsml_block_to_line(m.group(1), m.group(2))

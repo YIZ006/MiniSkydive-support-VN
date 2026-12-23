@@ -26,6 +26,7 @@ from typing import Any
 
 from PIL import Image
 
+from .. import native_image
 from ..types import ActionCommand, ActionResult, ScreenFrame
 from .windows_launch import packaged_target
 
@@ -717,24 +718,66 @@ def recent_synthetic_esc(window_s: float = 0.20) -> bool:
     return (time.monotonic() - _LAST_SYNTHETIC_ESC_AT) <= window_s
 
 
-def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq: int = 0) -> ScreenFrame:
+def _capture_size(size: tuple[int, int], max_edge: int) -> tuple[int, int]:
+    longest = max(size)
+    if max_edge <= 0 or longest <= max_edge:
+        return size
+    scale = max_edge / float(longest)
+    return max(2, round(size[0] * scale)), max(2, round(size[1] * scale))
+
+
+def _encode_frame(rgb: Image.Image, max_edge: int, jpeg_quality: int) -> bytes:
+    target = _capture_size(rgb.size, max_edge)
+    if target != rgb.size:
+        rgb = rgb.resize(target, Image.Resampling.BILINEAR)
+    out_buf = io.BytesIO()
+    rgb.save(out_buf, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
+    return out_buf.getvalue()
+
+
+class LiveFrameCache:
+    """One snapshot per live loop. Never shared with explicit fresh-frame requests."""
+
+    snapshot: tuple[tuple[int, int], int, int, bytes, bytes] | None = None
+
+
+def _mss_frame(raw: Any, max_edge: int, quality: int, seq: int,
+               cache: LiveFrameCache | None = None) -> ScreenFrame:
+    size = tuple(raw.size)
+    target = _capture_size(size, max_edge)
+    pixels = getattr(raw, "raw", None)
+    if not isinstance(pixels, bytearray) or not native_image.available():
+        cache = None
+        pixels = None
+    if cache is not None and cache.snapshot is not None:
+        old_size, edge, q, previous, jpeg = cache.snapshot
+        if size == old_size and edge == max_edge and quality == q and pixels == previous:
+            return ScreenFrame(jpeg_bytes=jpeg, width=target[0], height=target[1], seq=seq)
+    rgb = native_image.resize_bgra(pixels, size, target) if pixels is not None else None
+    if rgb is None:
+        rgb = Image.frombytes("RGB", size, raw.bgra, "raw", "BGRX")
+    jpeg = _encode_frame(rgb, max_edge, quality)
+    if cache is not None:
+        cache.snapshot = (size, max_edge, quality, bytes(pixels), jpeg)
+    return ScreenFrame(jpeg_bytes=jpeg, width=target[0], height=target[1], seq=seq)
+
+
+def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq: int = 0,
+                           live_cache: LiveFrameCache | None = None) -> ScreenFrame:
     """Capture the primary Windows display via `mss` (if installed) or native Win32 GDI `BitBlt`."""
     if sys.platform != "win32" and os.environ.get("MINISKYDIVE_ALLOW_MSS_SIM") != "1":
         raise RuntimeError("capture_windows_screen is only available on Windows")
     enable_windows_dpi_awareness()
 
-    rgb: Image.Image | None = None
     try:
         import mss  # type: ignore[import-not-found]
 
-        with mss.mss() as sct:
+        with (getattr(mss, "MSS", None) or mss.mss)() as sct:
             mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
             raw = sct.grab(mon)
-            rgb = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        return _mss_frame(raw, max_edge, jpeg_quality, seq, live_cache)
     except Exception:
-        rgb = None
-
-    if rgb is None:
+        # MSS failed. Keep the existing Win32 GDI capture available.
         _, _, w, h = get_windows_primary_bounds()
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         gdi32 = ctypes.windll.gdi32  # type: ignore[attr-defined]
@@ -776,19 +819,9 @@ def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq:
             gdi32.DeleteDC(hdc_mem)
             user32.ReleaseDC(0, hdc_screen)
 
-    pw, ph = rgb.size
-    longest = max(pw, ph)
-    if max_edge > 0 and longest > max_edge:
-        scale = max_edge / float(longest)
-        out_w = max(2, int(round(pw * scale)))
-        out_h = max(2, int(round(ph * scale)))
-        rgb = rgb.resize((out_w, out_h), Image.Resampling.BILINEAR)
-    else:
-        out_w, out_h = pw, ph
-
-    out_buf = io.BytesIO()
-    rgb.save(out_buf, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
-    return ScreenFrame(jpeg_bytes=out_buf.getvalue(), width=out_w, height=out_h, seq=seq)
+    out_w, out_h = _capture_size(rgb.size, max_edge)
+    return ScreenFrame(jpeg_bytes=_encode_frame(rgb, max_edge, jpeg_quality),
+                       width=out_w, height=out_h, seq=seq)
 
 
 def map_windows_coords(
@@ -1104,12 +1137,19 @@ class WindowsExecutor:
         if verb == "type":
             _guard_uipi(None, None)
             text = str(cmd.args.get("text", ""))
-            events = self._unicode_inputs(text)
-            # Chunk into batches of 64 events so large text pastes never overflow UIPI input queue
-            for idx in range(0, len(events), 64):
-                self._send_inputs(events[idx : idx + 64])
-                if idx + 64 < len(events):
-                    time.sleep(0.008)
+
+            def type_text(value):
+                events = self._unicode_inputs(value)
+                for idx in range(0, len(events), 64):
+                    self._send_inputs(events[idx : idx + 64])
+                    if idx + 64 < len(events):
+                        time.sleep(0.008)
+
+            if sys.platform == "win32" and hasattr(ctypes, "WinDLL"):
+                from .windows_dialogs import save_filename
+                if save_filename(text, type_text):
+                    return
+            type_text(text)
             return
 
         if verb in ("press", "hotkey"):

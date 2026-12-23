@@ -1,0 +1,15 @@
+[package]
+name = "miniskydive_native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true

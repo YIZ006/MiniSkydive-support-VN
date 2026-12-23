@@ -42,16 +42,19 @@ def test_duplicate_cursor_target_keeps_first_trajectory(monkeypatch):
     client.companion.draw_pointer.assert_called_with(28, 147)
 
 
-def test_overlay_arrow_clears_native_pointer_and_stays_on_screen():
-    cv = Mock()
-    client = SimpleNamespace(canvas=cv, screen_w=1920, screen_h=1080, _cursor_item_ids=[1, 2])
-    companion = SimpleNamespace(client=client, sp=int, pointer=object())
-    for x, y in ((28, 147), (0, 0), (1919, 1079)):
-        FloatingCompanion.draw_pointer(companion, x, y)
-        _, left, top = cv.coords.call_args.args
-        assert 0 <= left <= 1920-28 and 0 <= top <= 1080-28
-        assert left >= x+18 or left+28 < x
-        assert cv.coords.call_args_list[-2].args == (1, x-9, y-9, x+9, y+9)
+def test_overlay_arrow_has_a_single_tip_no_ring_and_no_offset_jump():
+    from skydive_agent.windows_companion import pointer_image
+    for scale in (1, 1.25, 1.5, 2):
+        sp = lambda v: round(v*scale)
+        surface = Mock()
+        companion = SimpleNamespace(pointer_surface=surface, sp=sp, pointer=None)
+        FloatingCompanion.draw_pointer(companion, 28, 147)
+        image = pointer_image(sp(24))
+        surface.paint.assert_called_once_with(image, 28-sp(3), 147-sp(3))
+        assert 0 < image.getpixel((sp(3), sp(3)))[3]
+        assert image.getpixel((sp(9), sp(9)))[0] < 60
+        FloatingCompanion.draw_pointer(companion, 1919, 1079)
+        surface.move.assert_called_once_with(1919-sp(3), 1079-sp(3))
 
 
 def test_stop_interrupts_work_but_only_exits_idle_voice():
@@ -63,4 +66,3 @@ def test_stop_interrupts_work_but_only_exits_idle_voice():
     client.task_active = False
     FloatingCompanion.stop(control)
     client._toggle_mic.assert_called_once()
-

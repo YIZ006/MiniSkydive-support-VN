@@ -8,9 +8,12 @@ import time
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFilter
 
-from .windows_surface import CaptionFlow, Surface, bubble, face, mask, plate, smooth
+from .windows_surface import (
+    EDITOR_FILL, CaptionFlow, Surface, bubble, display_text, face, mask, plate, restore_stack, smooth,
+)
+from .windows_ime import VietnameseIME
 
 
 def _orb(size, phase, active):
@@ -99,7 +102,22 @@ def make_input(tk, parent, **kwargs):
             return super().delete("1.0" if index1==0 else index1,index2)
 
         def insert(self, index, chars, *args):
-            return super().insert("1.0" if index==0 else index, chars, *args)
+            return super().insert("1.0" if index==0 else index, display_text(chars), *args)
+
+        def paste_text(self, event):
+            # Clean pasted controls once. Never rewrite an active IME composition.
+            try:
+                text = display_text(self.clipboard_get())
+            except tk.TclError:
+                return
+            if text:
+                self.edit_separator()
+                if self.tag_ranges("sel"):
+                    self.delete("sel.first", "sel.last")
+                self.insert("insert", text)
+                self.see("insert")
+                self.edit_separator()
+            return "break"
 
         def icursor(self,index):
             self.mark_set("insert","end-1c" if index=="end" else index)
@@ -109,9 +127,29 @@ def make_input(tk, parent, **kwargs):
             self.tag_add("sel","1.0","end-1c")
             return "break"
 
+        def trim_selection(self, event):
+            # Tk double/triple click can include the mandatory final newline,
+            # painting a full-width blue block even in an empty editor.
+            if "sel" in self.tag_names("end-1c"):
+                self.tag_remove("sel", "end-1c", "end")
+            # Keep real line breaks in the selection for copying, but don't
+            # paint from the last character to the right edge of the widget.
+            self.tag_remove("line_breaks", "1.0", "end")
+            selected = self.tag_ranges("sel")
+            if selected:
+                first, last = (int(str(index).split(".")[0]) for index in (selected[0], selected[-1]))
+                if first < last:
+                    spans = [index for n in range(first, last)
+                             for index in (f"{n}.end", f"{n+1}.0")]
+                    self.tag_add("line_breaks", *spans)
+
     entry = Composer(parent, wrap="word", width=1, height=1, padx=0, pady=0,
                      undo=True, maxundo=100, **kwargs)
+    entry.tag_configure("line_breaks", background=entry["background"])
+    entry.tag_raise("line_breaks", "sel")
     entry.bind("<Control-a>",entry.select_all)
+    entry.bind("<<Selection>>", entry.trim_selection)
+    entry.bind("<<Paste>>",entry.paste_text)
     entry.bind("<Shift-Return>",lambda e: (entry.insert("insert","\n"),"break")[1])
     return entry
 
@@ -130,17 +168,22 @@ class FloatingCompanion:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.create_rectangle(0,0,1,1,tags="hit",fill="#202124",outline="")
         self.font = font.Font(root=root, family="Segoe UI", size=-sp(13))
+        if self.font.actual("family").casefold() != "segoe ui":
+            self.font.configure(family="Tahoma")
         self.editor = tk.Toplevel(root)
         self.editor.withdraw()
         self.editor.overrideredirect(True)
         self.editor.attributes("-topmost",True, "-alpha",.97)
-        self.editor.configure(bg="#202533")
+        self.editor.configure(bg=EDITOR_FILL)
         self.draft = tk.StringVar(master=root)
         self.entry = make_input(tk,self.editor, font=self.font,
                               relief="flat", bd=0, highlightthickness=0, fg="white",
-                              bg="#202533", insertbackground="white", insertwidth=sp(1),
+                              bg=EDITOR_FILL, insertbackground="white", insertwidth=sp(1),
                               selectbackground="#2867ac", selectforeground="white")
         self.entry.pack(fill="both",expand=True)
+        self.ime = VietnameseIME(self.editor)
+        self.preedit = None
+        self.composing = ""
         self.editing = self.hover = self.folded = False
         self.drag = self.pointer = self.hot = None
         self.targets = {}
@@ -162,11 +205,12 @@ class FloatingCompanion:
             self.anchor += sp(320) if client.screen_w >= sp(960) else sp(248)
         self.surface = Surface(root)
         self.popup = Surface(root)
+        self.pointer_surface = Surface(root)
         self.flow = CaptionFlow()
         self.cap_state = None
         self.editor_rect = None
         self._dirty = True
-        self._last_tick = self._dpi_check = self.last_paint
+        self._last_tick = self._dpi_check = self._stack_check = self.last_paint
         self.position()
         self.entry.bind("<FocusIn>", lambda _: self.focus_entry())
         self.entry.bind("<Return>", self.submit)
@@ -195,6 +239,37 @@ class FloatingCompanion:
             self.entry.edit_modified(False)
             self.draft.set(self.entry.get())
 
+    def _show_composition(self):
+        text = self.ime.pending if self.editing else ""
+        if text == self.composing:
+            return
+        self.composing = text
+        if text:
+            if self.preedit is None:
+                if self.entry.tag_ranges("sel"):
+                    self.entry.edit_separator()
+                    self.entry.delete("sel.first", "sel.last")
+                # An embedded window occupies space without inserting any
+                # characters in the draft, clipboard or submitted request.
+                self.preedit = self.client.tk.Label(
+                    self.entry, font=self.font, fg="#ddf1ff", bg=self.entry["background"],
+                    borderwidth=0, highlightthickness=0, padx=0, pady=0, takefocus=False,
+                )
+                self.entry.window_create("insert", window=self.preedit, align="center")
+            self.preedit.configure(text=text)
+            self.entry.see("insert")
+        elif self.preedit is not None:
+            # Destroying the label alone leaves an invisible character in
+            # Tk's index space, costing one extra Backspace per word.
+            if self.preedit.winfo_exists():
+                self.entry.configure(undo=False)
+                try:
+                    self.entry.delete(str(self.preedit))
+                finally:
+                    self.entry.configure(undo=True)
+            self.preedit = None
+        self.refresh()
+
     def _leave(self,event):
         if self._hover_after:
             self.root.after_cancel(self._hover_after)
@@ -210,20 +285,18 @@ class FloatingCompanion:
     def menu(self, event):
         c = self.client
         menu = c.tk.Menu(self.root, tearoff=False, font=self.font)
-        menu.add_command(label="Type a request", command=self.edit)
-        menu.add_command(label="Expand" if self.compact else "Collapse",
+        menu.add_command(label="Nhập yêu cầu", command=self.edit)
+        menu.add_command(label="Mở rộng" if self.compact else "Thu gọn",
                          command=self.edit if self.compact else self.collapse)
-        menu.add_command(label="Mute microphone" if c.live_on else "Start voice",
+        menu.add_command(label="Tắt mic" if c.live_on else "Bật mic",
                          accelerator="Ctrl+D", command=self.mic)
-        menu.add_command(label="Stop", command=self.stop)
+        menu.add_command(label="Dừng", command=self.stop)
         menu.add_separator()
-        if c.ai_route is not None:
-            menu.add_command(label="Khóa AI…", command=c._open_ai_keys)
-        menu.add_command(label="Settings", accelerator="Ctrl+,", command=c._open_settings_dialog)
+        menu.add_command(label="Cài đặt", accelerator="Ctrl+,", command=c._open_settings_dialog)
         if getattr(c, "glass", None):
             c.glass.menu(menu)
         menu.add_command(label="Xóa chú thích màn hình chính", command=c.clear_ink)
-        menu.add_command(label="Quit MiniSkydive", command=c._quit_app)
+        menu.add_command(label="Thoát MiniSkydive", command=c._quit_app)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -250,6 +323,16 @@ class FloatingCompanion:
         self.refresh()
 
     def submit(self, _event=None):
+        if self.ime.pending:
+            self.ime.complete()
+            self.entry.after_idle(self._submit_committed)
+            return "break"
+        return self._submit_committed()
+
+    def _submit_committed(self):
+        if self.ime.pending:
+            return "break"
+        self._show_composition()
         if self.client._on_submit_text():
             self._modified()
             self.entry.edit_reset()
@@ -375,6 +458,8 @@ class FloatingCompanion:
     def _resize_goal(self):
         sp = self.sp
         draft = self.draft.get()
+        if self.composing:
+            draft = self.entry.get("1.0", "insert")+self.composing+self.entry.get("insert", "end-1c")
         self.extra_goal = 0
         self.flower_goal = float(self.compact and (self.client.live_on or self.client.task_active))
         if self.compact:
@@ -465,7 +550,7 @@ class FloatingCompanion:
         if not compact:
             if busy or c.live_on:
                 buttons.insert(0,"stop")
-            if draft.strip():
+            if draft.strip() or self.composing:
                 buttons.append("send")
         new = (compact, label, tuple(buttons), busy)
         self.compact = compact
@@ -498,10 +583,39 @@ class FloatingCompanion:
             self.cap_state = None
             c.overlay_win.geometry(f"{w}x{h}+0+0")
 
+    def _check_stack(self):
+        if not self.surface.visible or not self.root.winfo_ismapped():
+            return
+        user = self.surface.user
+        layers = []
+        def widget(win):
+            if win is not None and win.winfo_ismapped():
+                layers.append(user.GetAncestor(ctypes.c_void_p(win.winfo_id()), 2))
+        def picture(surface):
+            if surface.visible and surface.hwnd:
+                layers.append(surface.hwnd.value)
+        glass = getattr(self.client, "glass", None)
+        if glass:
+            widget(glass.bar)
+        widget(self.editor)
+        layers.append(self.surface.owner.value)
+        for surface in (self.surface, self.popup, self.pointer_surface):
+            picture(surface)
+        if glass:
+            widget(glass.plane)
+            picture(glass.preview)
+            for surface in glass.layers.values():
+                picture(surface)
+        restore_stack(user, layers)
+
     def animate(self):
         now = time.perf_counter()
+        self._show_composition()
         dt = min(.034, now-self._last_tick)
         self._last_tick = now
+        if now-self._stack_check >= .20:
+            self._stack_check = now
+            self._check_stack()
         if now-self._dpi_check >= 1. and not self.drag:
             self._dpi_check = now
             self._check_screen()
@@ -551,7 +665,8 @@ class FloatingCompanion:
         self.targets = {}
         im = Image.new("RGBA",(self.w+2*pad,total+self.header+2*pad))
         background = plate(self.width,total,pad,now*.58,self.focus_light,
-                           float(self.client.task_active),self.h//2)
+                           float(self.client.task_active),self.h//2,
+                           editing=self.editing or bool(self.draft.get() and not self.compact))
         im.paste(background,(left,self.header))
         y = self.h//2+self.header
         pressed = self.drag[-1] if self.drag else None
@@ -640,34 +755,37 @@ class FloatingCompanion:
 
 
     def draw_pointer(self, x, y):
-        c = self.client
-        if self.pointer is None:
-            # The overlay uses a binary color key. Partial alpha creates a
-            # black fringe on this surface, so antialias only inside the rim.
-            im = Image.new("RGBA", (112, 112))
-            coords = [(8, 8), (34, 96), (51, 65), (76, 91),
-                      (91, 76), (65, 51), (96, 34)]
-            draw = ImageDraw.Draw(im)
-            draw.polygon(coords, fill="#161d28")
-            draw.line(coords+[coords[0]], fill="#ffffff", width=8, joint="curve")
-            im = im.resize((self.sp(28),)*2, Image.Resampling.LANCZOS)
-            im.putalpha(im.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
-            self.pointer = ImageTk.PhotoImage(im, master=self.root)
-
-        # The hardware cursor is always above Tk. Keep our arrow beside it
-        # and mark the exact hotspot with a separate ring.
-        r = self.sp(9)
-        pos = (x+self.sp(19), y+self.sp(6))
-        if pos[0]+self.sp(28) > c.screen_w:
-            pos = (x-self.sp(35), pos[1])
-        if pos[1]+self.sp(28) > c.screen_h:
-            pos = (pos[0], y-self.sp(35))
-        ring = (x-r, y-r, x+r, y+r)
-        if not c._cursor_item_ids:
-            c._cursor_item_ids.append(c.canvas.create_oval(*ring, outline="#268bfa", width=self.sp(2)))
-            c._cursor_item_ids.append(c.canvas.create_image(*pos, image=self.pointer, anchor="nw"))
+        # Keep the tip at the click coordinate. The compositor clips edges.
+        size = self.sp(24)
+        if self.pointer is None or self.pointer.width != size:
+            self.pointer = pointer_image(size)
+            self.pointer_surface.paint(self.pointer, x-self.sp(3), y-self.sp(3))
         else:
-            c.canvas.coords(c._cursor_item_ids[0], *ring)
-            c.canvas.coords(c._cursor_item_ids[1], *pos)
-            for item in c._cursor_item_ids:
-                c.canvas.tag_raise(item)
+            self.pointer_surface.move(x-self.sp(3), y-self.sp(3))
+
+
+@lru_cache(maxsize=8)
+def pointer_image(size):
+    """Small curved arrow on a transparent, per-pixel alpha surface."""
+    k = 8
+    mask = Image.new("L", (24*k, 24*k))
+    path = [(3, 3)]
+    def curve(p, q, end):
+        a = path[-1]
+        for t in np.linspace(0, 1, 15)[1:]:
+            u = 1-t
+            path.append(tuple(u**3*a[i]+3*t*u*u*p[i]+3*t*t*u*q[i]+t**3*end[i] for i in (0,1)))
+    curve((3.6,2.3),(4.7,2.6),(6,3.1))
+    path.append((18.2,8.4))
+    curve((20.6,9.4),(20.3,11.5),(18.3,12.2))
+    path.append((13.7,13.6))
+    path.append((12,18.1))
+    curve((11.2,20.4),(9.2,20.3),(8.3,18.1))
+    path.append((3.1,6))
+    curve((2.6,4.7),(2.3,3.6),(3,3))
+    ImageDraw.Draw(mask).polygon([(round(x*k),round(y*k)) for x,y in path],fill=255)
+    shadow = Image.new("RGBA",mask.size,(0,0,0,0))
+    shadow.paste((0,0,0,115),(0,k,24*k,25*k),mask.filter(ImageFilter.GaussianBlur(k)))
+    shadow.paste((250,251,255,255),(0,0,24*k,24*k),mask)
+    shadow.paste((24,27,34,255),(0,0,24*k,24*k),mask.filter(ImageFilter.MinFilter(19)))
+    return shadow.resize((size,size),Image.Resampling.LANCZOS)
