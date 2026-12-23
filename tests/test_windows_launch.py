@@ -36,9 +36,9 @@ def test_not_a_standalone_launch(text):
 
 
 @pytest.mark.parametrize("text", [
-    "mo youtube bật xem acn", "Mở YouTube xem ACN", "bật chrome mở youtube xem acn",
+    "mo youtube bật xem piano", "Mở YouTube xem piano", "bật chrome mở youtube xem piano",
     "Bật YouTube và xem nhạc", "Mở app Chrome tìm video", "Mở Spotify nghe nhạc",
-    "Open YouTube play piano", "Mở YouTube ACN", "mở trình duyệt xem youtube",
+    "Open YouTube play piano", "Mở YouTube piano", "mở trình duyệt xem youtube",
 ])
 def test_media_goal_reaches_planner_without_disk_lookup(text):
     assert launch.match_windows_launch(text) is None
@@ -119,4 +119,3 @@ def test_missing_chatgpt_does_not_open_web_shortcut(monkeypatch):
     with pytest.raises(RuntimeError, match="ChatGPT"):
         asyncio.run(win.WindowsExecutor()._open_app("ChatGPT"))
     start.assert_not_called()
-

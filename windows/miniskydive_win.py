@@ -1726,6 +1726,7 @@ def _frozen_startup() -> None:
         sys.stderr = sys.stdout
     global _STANDALONE
     from skydive_agent.windows_setup import ORDER, data_dir, load_profile, serve, setup_dialog
+    from skydive_agent.windows_start import wait_ready
     if len(sys.argv) == 3 and sys.argv[1] == "--local-brain":
         os.chdir(data_dir())
         serve(int(sys.argv[2]))
@@ -1743,20 +1744,17 @@ def _frozen_startup() -> None:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
-    brain = subprocess.Popen([sys.executable, "--local-brain", port], creationflags=subprocess.CREATE_NO_WINDOW)
-    for _ in range(200):
-        if brain.poll() is not None:
-            break
-        try:
-            with socket.create_connection(("127.0.0.1", int(port)), timeout=.2):
-                sys.argv.extend(["--url", f"ws://127.0.0.1:{port}/v1/session", "--owns-backend"])
-                return
-        except OSError:
-            time.sleep(.12)
-    if brain.poll() is None:
-        brain.terminate()
-    ctypes.windll.user32.MessageBoxW(None, "Không thể mở máy chủ cục bộ. Hãy mở lại MiniSkydive VN từ menu Start.", "MiniSkydive", 16)
-    raise SystemExit(1)
+    brain = None
+    try:
+        brain = subprocess.Popen([sys.executable, "--local-brain", port], creationflags=subprocess.CREATE_NO_WINDOW)
+        wait_ready(int(port), brain)
+    except (OSError, RuntimeError) as exc:
+        if brain is not None and brain.poll() is None:
+            brain.terminate()
+        message = f"Không thể kết nối dịch vụ cục bộ.\n{exc}\n\nHãy mở lại MiniSkydive VN từ menu Start."
+        ctypes.windll.user32.MessageBoxW(None, message, "MiniSkydive VN", 16)
+        raise SystemExit(1)
+    sys.argv.extend(["--url", f"ws://127.0.0.1:{port}/v1/session", "--owns-backend"])
 
 
 if __name__ == "__main__":
