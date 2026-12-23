@@ -1,10 +1,10 @@
 # MiniSkydive-support-VN
 
-> **Upstream Source:** Forked and customized for Windows 10/11 & Vietnamese from [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) ([Apache-2.0 License](LICENSE) · Paper [arXiv:2612.35593](https://arxiv.org/pdf/2612.35593)).
+> **Upstream & Reference:** Forked and customized for Windows 10/11 & Vietnamese from [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) ([Apache-2.0 License](LICENSE) · Paper [arXiv:2612.35593](https://arxiv.org/pdf/2612.35593)), with Windows companion UX, follow-up/stop safety, and screen guide design inspired by [**walidboulanouar/freefall**](https://github.com/walidboulanouar/freefall) (MIT).
 
 **MiniSkydive-support-VN** is a Windows 10/11 desktop voice-and-vision companion with native Vietnamese voice support, persistent multi-monitor screen annotations, local app/file launching, and an AI-ready 1-shot setup guide.
 
-## [Tải MiniSkydive VN 1.0.0 cho Windows x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.0.0/MiniSkydive-VN-1.0.0-x64.msi)
+## [Tải MiniSkydive VN cho Windows x64 (Releases)](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest)
 
 Chạy bộ cài MSI, sau đó mở **MiniSkydive VN** từ Start. Bản cài đã gồm Python và dịch vụ chạy trên máy. Nhập ít nhất một khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ tiếng Việt. Nhập thêm khóa **Deepgram** để dùng mic. Các dịch vụ AI cần kết nối mạng và có thể tính phí theo tài khoản.
 
@@ -46,6 +46,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e . mss
 .\.venv\Scripts\python.exe -m pip install --no-deps silero-vad
+# Or simply run the 1-step installer: windows\install_windows.bat
 
 copy .env.example .env.local
 # Edit .env.local and paste your Gemini API key (+ Deepgram key if using Vietnamese voice)
@@ -70,5 +71,6 @@ windows\start_windows.bat
 
 ## Upstream Credit & License
 
-- Built on top of [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) (paper: [`arXiv:2612.35593`](https://arxiv.org/pdf/2612.35593)).
+- Built on top of [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) ([Apache-2.0 License](LICENSE) · Paper: [`arXiv:2612.35593`](https://arxiv.org/pdf/2612.35593)).
+- Windows companion UX, follow-up/stop safety flow, and screen annotation/guide concepts also draw inspiration from [**walidboulanouar/freefall**](https://github.com/walidboulanouar/freefall) (MIT License).
 - Released under the [Apache-2.0 License](LICENSE).
