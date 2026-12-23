@@ -1698,6 +1698,7 @@ def main() -> None:
         tk_module=tk_mod,
         owns_backend=bool(args.owns_backend),
     )
+    client.brain_pid = globals().get("_brain_pid")
     if os.getenv("MINISKYDIVE_START_MUTED") == "1":
         client._apply_live_state(False)
     client.run()
@@ -1714,7 +1715,7 @@ def _frozen_startup() -> None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
         sys.stderr = sys.stdout
-    global _STANDALONE
+    global _STANDALONE, _brain_pid
     from skydive_agent.windows_setup import ORDER, data_dir, load_profile, serve, setup_dialog
     from skydive_agent.windows_start import wait_ready
     if len(sys.argv) == 3 and sys.argv[1] == "--local-brain":
@@ -1724,6 +1725,8 @@ def _frozen_startup() -> None:
     if len(sys.argv) > 1 and sys.argv[1:] != ["--setup"]:
         return
     _STANDALONE = True
+    from skydive_agent.windows_updates import cleanup
+    cleanup()
     profile = load_profile()
     if sys.argv[1:] == ["--setup"] or not any(profile.get(name) for name in ORDER):
         if not setup_dialog():
@@ -1738,6 +1741,7 @@ def _frozen_startup() -> None:
     try:
         brain = subprocess.Popen([sys.executable, "--local-brain", port], creationflags=subprocess.CREATE_NO_WINDOW)
         wait_ready(int(port), brain)
+        _brain_pid = brain.pid
     except (OSError, RuntimeError) as exc:
         if brain is not None and brain.poll() is None:
             brain.terminate()

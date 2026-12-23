@@ -211,7 +211,14 @@ def show_settings(client, win, config, device, online, standalone):
     update_row = row(startup)
     label(update_row, "MiniSkydive v" + updates.VERSION, 14, fg, True).pack(side="left")
     button(update_row, "Trang tải", lambda: webbrowser.open(updates.PAGE)).pack(side="right")
+    if standalone:
+        client.update_button = button(update_row, "Cập nhật", lambda: updates.install(client), "#2365c6")
+        client.update_button.pack(side="right", padx=px(4))
+        if not getattr(client, "available_tag", "") or getattr(client, "_updating", False):
+            client.update_button.configure(state="disabled")
     def check_release():
+        if getattr(client, "_updating", False):
+            return
         client.update_label.configure(text="Đang kiểm tra GitHub…")
         updates.background(client, manual=True)
     button(update_row, "Kiểm tra cập nhật", check_release).pack(side="right", padx=px(6))
@@ -314,6 +321,12 @@ def show_settings(client, win, config, device, online, standalone):
     if sys.platform == "win32" and not is_windows_admin_or_high_integrity():
         button(actions, "Mở lại với quyền quản trị", elevate).pack(side="left", padx=px(8))
 
+    def dirty():
+        return (str(save_button.cget("state")) == "disabled"
+                or any(widget.get() != original[k] for k, widget in fields.items())
+                or any(var.get() for var in removals.values()))
+    client.update_dirty = dirty
+
     def collect():
         values = {k: widget.get().strip() for k, widget in fields.items()}
         changed = {k: v for k, v in values.items() if v != original[k]}
@@ -352,6 +365,9 @@ def show_settings(client, win, config, device, online, standalone):
         return changed, keys, remove
 
     def apply(auto=False):
+        if getattr(client, "_updating", False):
+            note.configure(text="Đang tải bản cập nhật.", fg=blue)
+            return
         try:
             if auto:
                 _, _, width, height = get_windows_primary_bounds()

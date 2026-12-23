@@ -1,16 +1,18 @@
 # MiniSkydive for Windows 10/11 (x64)
 
-## Cài MiniSkydive VN 1.2.0
+## Chạy và cập nhật MiniSkydive VN
 
-1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.2.0-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
-2. Đóng phiên MiniSkydive cũ sau khi lưu công việc. Chạy MSI và mở **MiniSkydive VN** trong Start. Python và dịch vụ nội bộ đã đi kèm. Máy cần có mạng để gọi AI.
+1. Tải [MiniSkydive.exe](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest/download/MiniSkydive.exe) vào thư mục có quyền ghi. EXE chưa ký số. Đối chiếu kết quả `Get-FileHash .\MiniSkydive.exe -Algorithm SHA256` với mã SHA-256 trong Assets của bản phát hành.
+2. Lưu công việc và đóng Mini cũ rồi mở EXE bằng tài khoản Windows đang dùng. Bản v1.3.0 trở về trước cần chuyển thủ công một lần. Nếu từng cài MSI, hãy mở EXE mới thay vì lối tắt cũ và kiểm tra lại tùy chọn tự mở khi đăng nhập.
 3. Nhập ít nhất một khóa AI rồi chọn **Lưu và mở**. Ứng dụng bỏ qua dịch vụ chưa có khóa. Cửa sổ chỉ kiểm tra định dạng. Dịch vụ xác thực khi nhận yêu cầu.
 4. Mic mặc định tắt. Thêm khóa **Deepgram** để nói tiếng Việt với Nova-3. Có thể gõ ngay khi chưa có khóa Deepgram. Nhấp phải thanh nổi và chọn **Cài đặt** → **Khóa AI** hoặc **Giọng nói** để thay đổi khóa. Để trống các ô khóa để giữ nguyên.
 5. Gõ lệnh rồi nhấn Enter. Nút vuông dừng tác vụ. “Mở YouTube” mở trang web. “Mở YouTube xem piano” chuyển cả yêu cầu cho AI. Dùng “Mở app YouTube” nếu muốn tìm ứng dụng đã cài.
 
 Khi bạn giao việc, AI có thể nhận ảnh màn hình, nội dung lệnh và điều khiển máy. Khi bật mic, âm thanh được gửi đến Deepgram. Đóng hoặc che nội dung riêng tư trước khi dùng. Bản cài tắt tính năng chạy lệnh shell của trình lập kế hoạch theo mặc định.
 
-Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydive-VN\profile.dpapi` và lịch sử trong thư mục `runs` bên cạnh. Bản cài dùng hồ sơ riêng, giữ nguyên cấu hình của bản chạy từ mã nguồn. Gỡ trong Windows Settings → Apps. Hồ sơ và lịch sử vẫn còn sau khi gỡ. Nếu muốn xóa hẳn, đóng ứng dụng và xóa thư mục `%LOCALAPPDATA%\MiniSkydive-VN` sau khi sao lưu dữ liệu cần giữ.
+Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydive-VN\profile.dpapi` và lịch sử trong thư mục `runs` bên cạnh. Bản cài dùng hồ sơ riêng, giữ nguyên cấu hình của bản chạy từ mã nguồn. Để bỏ bản EXE, tắt tự khởi động, đóng Mini rồi xóa tệp EXE. Bản MSI cũ có thể gỡ trong Windows Settings → Apps. Hồ sơ và lịch sử vẫn còn sau khi gỡ. Nếu muốn xóa hẳn, đóng ứng dụng và xóa thư mục `%LOCALAPPDATA%\MiniSkydive-VN` sau khi sao lưu dữ liệu cần giữ.
+
+Từ v1.3.1, trong **Cài đặt → Khởi động**, chọn **Cập nhật** khi có bản mới. Lưu thay đổi, xử lý bản nháp và chú thích trước. Mini kiểm tra SHA-256 do GitHub cung cấp, đóng phiên, thay đúng tệp EXE đang chạy rồi mở lại. Nếu không thể cập nhật, dùng liên kết tải ở trên. Bản chạy từ mã nguồn vẫn cập nhật qua Git.
 
 ## Chọn model tự động trong bản mã nguồn Windows
 
