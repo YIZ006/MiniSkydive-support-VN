@@ -194,6 +194,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 "has_token": bool(rt.cfg.llm.api_key()),
                 "ai_route": rt.llm.status() if isinstance(rt.llm, ProviderRouter) else None,
                 "asr_has_token": bool(rt.cfg.asr.api_key()),
+                "separate_mouse": rt.cfg.agent.separate_mouse,
                 "virtual_cursor": bool(rt.cfg.agent.virtual_cursor),
                 "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
                 "llm": {
@@ -266,6 +267,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
 
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
+            if isinstance(body.get("separate_mouse"), bool):
+                r.cfg.agent.separate_mouse = body["separate_mouse"]
             if isinstance(vcur_in, bool):
                 r.cfg.agent.virtual_cursor = vcur_in
             if cap_in.get("max_edge") is not None:

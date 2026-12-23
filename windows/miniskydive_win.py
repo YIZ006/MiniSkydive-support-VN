@@ -382,6 +382,7 @@ class MiniSkydiveWindowsClient:
         self.jpeg_quality = 58
         self.owns_backend = bool(owns_backend)
         saved_init = _load_saved_win_settings()
+        self.start_compact = bool(saved_init.get("start_compact", False))
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -397,6 +398,7 @@ class MiniSkydiveWindowsClient:
         self.task_active = False
         self.status_label = "Connecting"
         self.executor = WindowsExecutor(coord_space="pixel")
+        self.executor.separate_mouse = bool(saved_init.get("separate_mouse", True))
 
         _, _, self.screen_w, self.screen_h = get_windows_primary_bounds()
         self.root = self.tk.Tk()
@@ -413,6 +415,8 @@ class MiniSkydiveWindowsClient:
 
             self.companion = FloatingCompanion(self, TRANSPARENT_KEY)
             self.entry = self.companion.entry
+            if self.start_compact:
+                self.companion.collapse()
             self.root.protocol("WM_DELETE_WINDOW", self._quit_app)
             if _TRACE_UI:
                 # Make a borderless diagnostic session discoverable in Alt+Tab.
@@ -799,6 +803,7 @@ class MiniSkydiveWindowsClient:
         if prior is not None and prior.winfo_exists():
             if page and hasattr(prior, "show_page"):
                 prior.show_page(page)
+            prior.deiconify()
             prior.lift()
             return
         self._settings_window = win = tk.Toplevel(self.root)
@@ -837,7 +842,19 @@ class MiniSkydiveWindowsClient:
 
     def _save_changes(self, changes, keys, remove):
         from skydive_agent.windows_provider_dialog import persist_changes
-        payload = persist_changes(changes, keys, remove, _STANDALONE, _save_win_settings)
+        changes = dict(changes)
+        login = changes.pop("launch_login", None)
+        if changes or keys or remove:
+            payload = persist_changes(changes, keys, remove, _STANDALONE, _save_win_settings)
+        else:
+            payload = {}
+        if "start_compact" in changes:
+            self.start_compact = changes["start_compact"]
+        if login is not None:
+            from skydive_agent.windows_login import configure
+            configure(_STANDALONE, login)
+        if not payload and not changes.get("device_target") and not keys and not remove:
+            return True, ""
         ok, message = self._push_settings_to_backend(payload, changes.get("device_target"))
         if ok:
             self._sync_runtime_config_from_backend()
@@ -1095,6 +1112,9 @@ class MiniSkydiveWindowsClient:
                     self.companion.caption(text,partial=not final,transcript=True)
                 else:
                     self._show_caption(text)
+            elif kind == "release":
+                from skydive_agent.windows_updates import report
+                report(self, payload)
             elif kind == "say":
                 self._show_caption(str(payload), 7000)
             elif kind == "cursor":
@@ -1149,6 +1169,8 @@ class MiniSkydiveWindowsClient:
             cfg_payload["model"] = _clean_ascii_field(str(saved["model"]))
         if saved.get("token") or (_STANDALONE and "token" in saved):
             cfg_payload["token"] = _clean_ascii_field(str(saved["token"]))
+        if "separate_mouse" in saved:
+            cfg_payload["separate_mouse"] = bool(saved["separate_mouse"])
         if "virtual_cursor" in saved:
             cfg_payload["virtual_cursor"] = bool(saved["virtual_cursor"])
         asr_sec: dict[str, Any] = {}
@@ -1197,6 +1219,8 @@ class MiniSkydiveWindowsClient:
         if not isinstance(cfg, dict):
             return
         self.ai_route = cfg.get("ai_route")
+        if isinstance(cfg.get("separate_mouse"), bool):
+            self.executor.separate_mouse = cfg["separate_mouse"]
         if isinstance(cfg.get("virtual_cursor"), bool):
             self.virtual_cursor_enabled = bool(cfg["virtual_cursor"])
         cap = cfg.get("capture")
@@ -1573,6 +1597,9 @@ class MiniSkydiveWindowsClient:
         net_thread = threading.Thread(target=lambda: asyncio.run(self._network_main()), daemon=True)
         net_thread.start()
         self.root.after(40, self._ui_tick)
+        if self.companion:
+            from skydive_agent.windows_updates import background
+            self.root.after(4500, lambda: background(self))
         self.root.mainloop()
         self.stop_flag.set()
 

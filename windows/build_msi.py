@@ -9,7 +9,7 @@ import msilib as m
 from msilib import schema, sequence
 
 NAME = "MiniSkydive VN"
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 UPGRADE = "{488D532F-2675-4070-A286-8A67DDEF5C6A}"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,7 +73,9 @@ def build(exe, destination, licenses):
     summary.SetProperty(m.PID_WORDCOUNT,10)  # compressed, long filenames, limited privileges
     summary.SetProperty(m.PID_PAGECOUNT,500)
     summary.Persist()
+    m.add_data(db,"Icon",[("MiniSkydive.exe",m.Binary(str(ROOT/"assets"/"MiniSkydive.ico")))])
     m.add_data(db,"Property",[
+        ("ARPPRODUCTICON","MiniSkydive.exe"),
         ("UpgradeCode",UPGRADE), ("DefaultUIFont","Normal"), ("INSTALLLEVEL","1"),
         ("SecureCustomProperties","OLDER;NEWER"),("ARPNOMODIFY","1"),
         ("ARPURLINFOABOUT","https://github.com/YIZ006/MiniSkydive-support-VN")])
@@ -94,7 +96,7 @@ def build(exe, destination, licenses):
     m.add_data(db,"FeatureComponents",[("Main","App")])
     m.add_data(db,"Registry",[("Registered",1,r"Software\YIZ006\MiniSkydiveVN","Version","[ProductVersion]","App")])
     m.add_data(db,"Shortcut",[("StartApp","ProgramMenuFolder","MINIVN|MiniSkydive VN",
-                               "App","[#AppExe]",None,NAME,None,None,None,1,"APPDIR")])
+                               "App","[#AppExe]",None,NAME,None,"MiniSkydive.exe",0,1,"APPDIR")])
     m.add_data(db,"RemoveFile",[("Folder","App",None,"APPDIR",2)])
     installer_ui(db)
     cab=m.CAB("payload.cab")

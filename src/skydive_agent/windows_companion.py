@@ -65,8 +65,9 @@ def _glyph(name, size, hover=False):
             line(16, 21, 16, 11, width=1.8)
             line(11.5, 15.5, 16, 11, 20.5, 15.5, width=1.8)
     elif name == "more":
-        for x in (10, 16, 22):
-            draw.ellipse(box(x-1.25, 14.75, x+1.25, 17.25), "white")
+        for y, x in ((11,13),(16,19),(21,14)):
+            line(9,y,23,y)
+            draw.ellipse(box(x-2,y-2,x+2,y+2), "white")
     elif name == "close":
         line(11.5, 11.5, 20.5, 20.5)
         line(11.5, 20.5, 20.5, 11.5)
@@ -399,6 +400,8 @@ class FloatingCompanion:
             return
         x, y, anchor, top, name = self.drag
         dx, dy = event.x_root-x, event.y_root-y
+        if name in ("more", "close"):
+            return
         if name == "drag" or abs(dx)+abs(dy) >= self.sp(3):
             self.drag = (x,y,anchor,top,"drag")
             self.anchor = anchor+dx
@@ -422,7 +425,7 @@ class FloatingCompanion:
         if name != self.target(event):
             return
         if name == "more":
-            self.menu(event)
+            self.root.after_idle(lambda: self.client._open_settings_dialog("ui"))
         elif name == "close":
             self.client._quit_app()
         elif name in ("mic", "live"):
@@ -675,7 +678,7 @@ class FloatingCompanion:
         def button(name,x,opacity):
             if opacity <= 0:
                 return
-            if opacity >= .50:
+            if opacity >= .50 or (name in ("more", "close") and self.hover):
                 self.targets[name]=(x,y)
             glyph = _glyph(name,self.sp(32),self.hot==name)
             paste(im,glyph,x+pad,y+pad+(self.sp(1) if name==pressed else 0),opacity)

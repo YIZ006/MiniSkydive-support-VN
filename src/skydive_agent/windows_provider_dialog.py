@@ -67,7 +67,7 @@ def persist_changes(changes, keys, remove, standalone, save):
             save_key(provider, value)
         if rec:
             save(rec)
-    payload = {k: rec[k] for k in ("dialect", "url", "model", "token", "virtual_cursor") if k in rec}
+    payload = {k: rec[k] for k in ("dialect", "url", "model", "token", "virtual_cursor", "separate_mouse") if k in rec}
     for prefix in ("capture", "asr"):
         section = {k[len(prefix)+1:]: v for k, v in rec.items() if k.startswith(prefix + "_")}
         if section:
@@ -109,6 +109,8 @@ def show_settings(client, win, config, device, online, standalone):
     body = frame(win, padx=px(26), pady=px(20))
     body.pack(fill="both", expand=True)
     head = row(body)
+    from . import windows_login
+    windows_login.brand(win, head)
     label(head, "Cài đặt", 25, fg, True).pack(side="left")
     label(head, "MiniSkydive   /   " + ("Đã kết nối" if online else "Ngoại tuyến"),
           12, green if online else "#ffbe83").pack(side="right")
@@ -141,11 +143,11 @@ def show_settings(client, win, config, device, online, standalone):
         win.current_page = name
 
     win.show_page = show
-    for key, name in (("ai", "Khóa AI"), ("voice", "Giọng nói"), ("ui", "Giao diện"), ("advanced", "Nâng cao")):
+    for key, name in (("ai", "Khóa AI"), ("voice", "Giọng nói"), ("ui", "Giao diện"), ("startup", "Khởi động"), ("advanced", "Nâng cao")):
         pages[key] = frame(page_area)
         tabs[key] = button(nav, name, lambda k=key: show(k))
         tabs[key].pack(side="left", expand=True, fill="x", padx=px(2))
-    ai, voice, ui, advanced = pages.values()
+    ai, voice, ui, startup, advanced = pages.values()
 
     def field(parent, key, value="", secret=False):
         original[key] = str(value)
@@ -191,6 +193,31 @@ def show_settings(client, win, config, device, online, standalone):
         label(parent, title, 17, fg, True).pack(anchor="w")
         if hint:
             label(parent, hint, 13, wraplength=px(566)).pack(anchor="w", pady=(px(5), 0))
+
+    section(startup, "Mở MiniSkydive khi đăng nhập Windows",
+            "Chỉ áp dụng cho tài khoản Windows hiện tại. Bạn có thể tắt lại bất cứ lúc nào.")
+    choices(startup, "launch_login", "1" if windows_login.enabled(standalone) else "0",
+            [("0", "Mở thủ công"), ("1", "Tự mở khi đăng nhập")])
+    row(startup, 22)
+    section(startup, "Thanh điều khiển khi mở Mini",
+            "Áp dụng từ lần mở tiếp theo, kể cả khi bạn khởi động thủ công.")
+    choices(startup, "start_compact", "1" if getattr(client, "start_compact", False) else "0",
+            [("0", "Bình thường"), ("1", "Thu gọn")])
+    label(startup, "Bản cài đặt" if standalone else "Bản mã nguồn · Mở bằng start_windows.bat",
+          12, wraplength=px(540)).pack(anchor="w", pady=px(20))
+
+    from . import windows_updates as updates
+    import webbrowser
+    update_row = row(startup)
+    label(update_row, "MiniSkydive v" + updates.VERSION, 14, fg, True).pack(side="left")
+    button(update_row, "Trang tải", lambda: webbrowser.open(updates.PAGE)).pack(side="right")
+    def check_release():
+        client.update_label.configure(text="Đang kiểm tra GitHub…")
+        updates.background(client, manual=True)
+    button(update_row, "Kiểm tra cập nhật", check_release).pack(side="right", padx=px(6))
+    client.update_label = label(startup, getattr(client, "update_text", "Tự kiểm tra khi mở Mini."),
+                                12, wraplength=px(540))
+    client.update_label.pack(anchor="w", pady=px(6))
 
     section(ai, "Nhanh: Agnes  ·  Suy luận: Gemini  ·  Dự phòng: xKiro" if route.get("enabled") else "Dịch vụ AI",
             "Khi gặp giới hạn, Mini có thể gửi yêu cầu và ảnh cho dịch vụ tiếp theo. Để trống để giữ khóa cũ."
@@ -248,6 +275,13 @@ def show_settings(client, win, config, device, online, standalone):
     label(ui, "Con trỏ ảo của Mini", 14, fg, True).pack(anchor="w", pady=(px(9), 0))
     choices(ui, "virtual_cursor", "1" if client.virtual_cursor_enabled else "0", [("1", "Hiện"), ("0", "Ẩn")])
 
+    separate = getattr(getattr(client, "executor", None), "separate_mouse", True)
+    choices(ui, "separate_mouse", "1" if separate else "0",
+            [("1", "Chuột riêng của Mini"), ("0", "Dùng chuột Windows")])
+
+    label(ui, "Nếu ứng dụng không nhận cú bấm, chọn Dùng chuột Windows và lưu.",
+          12, wraplength=px(555)).pack(anchor="w")
+
     def protocol_changed():
         current = fields["url"].get().strip().rstrip("/")
         if current in {v[1] for v in MODES.values()} | {"", "http://127.0.0.1:8000/v1"}:
@@ -290,6 +324,11 @@ def show_settings(client, win, config, device, online, standalone):
         for value in keys.values():
             if not value.isascii() or not value.isprintable() or " " in value:
                 raise ValueError("Khóa API có khoảng trắng hoặc ký tự không hợp lệ.")
+        for key in ("launch_login", "start_compact"):
+            if key in changed:
+                changed[key] = changed[key] == "1"
+        if "separate_mouse" in changed:
+            changed["separate_mouse"] = changed["separate_mouse"] == "1"
         if "virtual_cursor" in changed:
             changed["virtual_cursor"] = changed["virtual_cursor"] == "1"
         for k, v in capture_values(*(values[k] for k in CAPTURE)).items():

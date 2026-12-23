@@ -130,6 +130,8 @@ def setup_dialog(parent=None):
         enable_windows_dpi_awareness()
     root = tk.Tk() if first else tk.Toplevel(parent)
     root.withdraw()
+    from .windows_login import brand
+    brand(root)
     root.title("MiniSkydive VN · Thiết lập" if first else "MiniSkydive VN · Khóa AI")
     root.resizable(False, False)
     if not first:

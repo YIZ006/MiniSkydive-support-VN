@@ -157,6 +157,7 @@ class AgentConfig:
     adb_serial: str = ""  # Optional Android ADB device serial (e.g. "emulator-5554" or "192.168.1.20:5555")
     adb_path: str = "adb"
     dry_run: bool = True
+    separate_mouse: bool = True
     virtual_cursor: bool = True  # Show smooth click-through AI virtual pointer overlay on desktop shells
     post_action_settle_ms: int = 250
     post_action_fresh_timeout_ms: int = 400

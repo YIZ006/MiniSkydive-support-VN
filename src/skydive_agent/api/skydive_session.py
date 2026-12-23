@@ -332,6 +332,8 @@ class _SkydiveWireExecutor:
                 adb_path=cfg_a.adb_path,
             )
             self._alt_executors[key] = ex
+        if target == "windows" and hasattr(ex, "separate_mouse"):
+            ex.separate_mouse = cfg_a.separate_mouse
         return ex
 
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:

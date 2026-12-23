@@ -420,6 +420,8 @@ async def play(executor, mode, resume, cancelled):
                                   (pointer_pos and not _pointer_at(pointer_pos))):
             raise BoardError("Có thao tác mới của người dùng. Đã dừng Sudoku.")
 
+    separate = getattr(executor, "separate_mouse", False) is True
+
     def move(point):
         nonlocal stamp, pointer_pos
         check_input()
@@ -430,6 +432,13 @@ async def play(executor, mode, resume, cancelled):
 
     async def click(point):
         nonlocal stamp
+        if separate:
+            check_input()
+            _guard(window, point)
+            executor._window_mouse("click", point, {})
+            await asyncio.sleep(.008)
+            check_input()
+            return
         move(point)
         await asyncio.sleep(.008)
         check_input()
@@ -458,7 +467,7 @@ async def play(executor, mode, resume, cancelled):
 
         def clear_pointer():
             nonlocal park, parked
-            if parked or cancelled.is_set() or not resume.is_set():
+            if separate or parked or cancelled.is_set() or not resume.is_set():
                 return False
             _guard(window, point)
             pos = _park_point(grid, point, window)
@@ -476,7 +485,7 @@ async def play(executor, mode, resume, cancelled):
         # already been verified. Re-read only, never re-click the cell.
         for attempt in range(7):
             try:
-                selected = await asyncio.to_thread(_current,grid,index if buttons else None)
+                selected = await asyncio.to_thread(_current,grid,index if buttons or separate else None)
                 break
             except BoardError:
                 if attempt == 6 or (not clear_pointer() and not parked and not buttons):

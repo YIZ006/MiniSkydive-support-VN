@@ -22,7 +22,7 @@ if not defined MINISKYDIVE_BUILD_DIR set "MINISKYDIVE_BUILD_DIR=%CD%\dist\build\
 if not defined MINISKYDIVE_DIST_DIR set "MINISKYDIVE_DIST_DIR=%CD%\dist"
 if not exist "%MINISKYDIVE_BUILD_DIR%" mkdir "%MINISKYDIVE_BUILD_DIR%"
 set "ICON_ARG="
-if exist "assets\MiniSkydive.ico" set "ICON_ARG=--icon=assets\MiniSkydive.ico"
+if exist "assets\MiniSkydive.ico" set ICON_ARG=--icon="%CD%\assets\MiniSkydive.ico" --add-data="%CD%\assets\MiniSkydive.ico;assets" --add-data="%CD%\assets\MiniSkydive.png;assets"
 if not exist ".venv\Lib\site-packages\silero_vad\data\silero_vad.onnx" (
     echo Install silero-vad with --no-deps before building.
     exit /b 1

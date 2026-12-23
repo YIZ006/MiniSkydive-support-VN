@@ -926,6 +926,7 @@ class WindowsExecutor:
     """Real Windows 10/11 desktop executor via Win32 `SendInput`."""
 
     def __init__(self, *, app_open_wait_ms: int = 200, coord_space: str = "pixel") -> None:
+        self.separate_mouse = False
         self.app_open_wait_ms = app_open_wait_ms
         self.coord_space = coord_space
 
@@ -1000,6 +1001,58 @@ class WindowsExecutor:
                 events.extend((down, up))
         return events
 
+    def _window_mouse(self, verb, point, args, end=None):
+        """Deliver client messages to the visible target without warping the system pointer."""
+        from ctypes import wintypes as wt
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        user.WindowFromPoint.argtypes = [wt.POINT]
+        user.WindowFromPoint.restype = wt.HWND
+        user.ScreenToClient.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+        user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        x, y = point
+        hwnd = user.WindowFromPoint(wt.POINT(x, y))
+        if not hwnd:
+            raise RuntimeError("Không xác định được cửa sổ nhận chuột.")
+        def pack(x, y):
+            if not (-32768 <= x <= 32767 and -32768 <= y <= 32767):
+                raise ValueError("Tọa độ ngoài phạm vi chuột riêng.")
+            return (x & 65535) | ((y & 65535) << 16)
+        def send(msg, flags, pos):
+            if not user.PostMessageW(hwnd, msg, flags, pos):
+                raise ctypes.WinError(ctypes.get_last_error())
+        def local(pos):
+            p = wt.POINT(*pos)
+            if not user.ScreenToClient(hwnd, ctypes.byref(p)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return pack(p.x, p.y)
+        pos = local(point)
+        if verb == "scroll":
+            for axis, msg, sign in (("dy", 0x20A, -1), ("dx", 0x20E, 1)):
+                delta = int(args.get(axis, 0))
+                if delta:
+                    ticks = scroll_pixels_to_ticks(delta) * (sign if delta > 0 else -sign)
+                    send(msg, (ticks * WHEEL_DELTA & 65535) << 16, pack(x, y))
+            return
+        send(0x200, 0, pos)
+        if verb == "move":
+            return
+        button = "right" if verb == "right_click" else str(args.get("button", "left")).lower()
+        down, mask = {"right": (0x204, 2), "middle": (0x207, 16)}.get(button, (0x201, 1))
+        if end and user.WindowFromPoint(wt.POINT(*end)) != hwnd:
+            raise RuntimeError("Kéo giữa hai cửa sổ cần chế độ chuột Windows.")
+        send(down, mask, pos)
+        try:
+            if end:
+                for i in range(1, 15):
+                    pos = local((round(x+(end[0]-x)*i/14), round(y+(end[1]-y)*i/14)))
+                    send(0x200, mask, pos)
+                    time.sleep(.008)
+        finally:
+            send(down+1, 0, pos)
+        if verb == "double_click":
+            send(down+2, mask, pos)
+            send(down+1, 0, pos)
+
     def _move_abs(self, px: int, py: int) -> None:
         ax, ay = normalize_to_win32_absolute(px, py, get_windows_virtual_bounds())
         self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
@@ -1017,6 +1070,18 @@ class WindowsExecutor:
             allowed, reason = check_windows_uipi_target(tx, ty)
             if not allowed:
                 raise WindowsUIPIError(reason)
+
+        if self.separate_mouse:
+            if verb in ("move", "click", "double_click", "right_click", "scroll", "drag"):
+                a = cmd.args
+                start = _pt(a["x1"], a["y1"]) if verb == "drag" else _pt(a["x"], a["y"])
+                end = _pt(a["x2"], a["y2"]) if verb == "drag" else None
+                _guard_uipi(*start)
+                return self._window_mouse(verb, start, a, end)
+            if verb in ("stroke", "circle", "ellipse"):
+                return  # session already emitted ink.draw
+            if verb in ("mouse_down", "mouse_up"):
+                raise RuntimeError("Giữ/thả chuột riêng lẻ cần chế độ chuột Windows.")
 
         if verb == "move":
             px, py = _pt(cmd.args["x"], cmd.args["y"])
