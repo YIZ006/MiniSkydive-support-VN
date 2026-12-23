@@ -35,6 +35,22 @@ def test_not_a_standalone_launch(text):
     assert launch.match_windows_launch(text) is None
 
 
+@pytest.mark.parametrize("text", [
+    "mo youtube bật xem acn", "Mở YouTube xem ACN", "bật chrome mở youtube xem acn",
+    "Bật YouTube và xem nhạc", "Mở app Chrome tìm video", "Mở Spotify nghe nhạc",
+    "Open YouTube play piano", "Mở YouTube ACN", "mở trình duyệt xem youtube",
+])
+def test_media_goal_reaches_planner_without_disk_lookup(text):
+    assert launch.match_windows_launch(text) is None
+
+
+def test_youtube_site_vs_explicit_local_targets():
+    assert launch.match_windows_launch("Mở YouTube").verb == "open_url"
+    for text, kind in [("mở app YouTube", "app"), ("mở file YouTube xem sau.mp4", "file"),
+                       ("mở thư mục YouTube xem sau", "folder"), ('mở "YouTube xem sau"', "any")]:
+        assert launch.match_windows_launch(text).args["lookup"] == kind
+
+
 def runtime(tmp_path, executor):
     cfg = AppConfig(vad=VADConfig(backend="energy"))
     cfg.agent.device_target = "windows"

@@ -99,6 +99,16 @@ def match_windows_launch(text: str) -> ActionCommand | None:
         return None
     if not name or re.search(r'["*?<>|]', name) or "://" in name:
         return None
+    # Only a single launch belongs to the disk resolver. Pass the full goal to
+    # the planner when a second verb introduces playback, search or navigation.
+    if not quoted and kind in ("app", "any") and not re.match(r"^[a-z]:|^\\\\", target):
+        if re.search(r" (?:mo|bat|xem|nghe|phat|tim|truy cap|vao|open|watch|play|search|listen) ", target):
+            return None
+        if kind == "any" and re.fullmatch(r"you\s*tube", target):
+            url = "https://www.youtube.com/"
+            return ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')
+        if kind == "any" and re.match(r"you\s*tube ", target):
+            return None
     if kind == "any" and (re.match(rf"{_WEB}\b", target)
                           or re.search(r"\b(?:web|trinh duyet|browser|website)\b", target)
                           or re.search(r"\.(?:com|io|vn|net|org|ai|dev|edu|gov|co|app)(?:/|$)", target)):

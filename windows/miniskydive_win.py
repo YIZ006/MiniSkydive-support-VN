@@ -102,6 +102,9 @@ def _ensure_loopback_no_proxy() -> None:
             os.environ[key] = ",".join(items)
 
 
+_STANDALONE = False
+
+
 def _win_settings_path() -> Path:
     if trial_settings := os.environ.get("MINISKYDIVE_TRIAL_SETTINGS"):
         return Path(trial_settings)
@@ -113,6 +116,9 @@ def _win_settings_path() -> Path:
 
 
 def _load_saved_win_settings() -> dict[str, Any]:
+    if _STANDALONE:
+        from skydive_agent.windows_setup import load_profile, settings
+        return settings(load_profile())
     p = _win_settings_path()
     try:
         if p.is_file():
@@ -125,6 +131,10 @@ def _load_saved_win_settings() -> dict[str, Any]:
 
 
 def _save_win_settings(data: dict[str, Any]) -> None:
+    if _STANDALONE:
+        from skydive_agent.windows_setup import load_profile, save_profile, update_settings
+        save_profile(update_settings(load_profile(), data))
+        return
     p = _win_settings_path()
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -628,6 +638,13 @@ class MiniSkydiveWindowsClient:
         self._wake_live_event()
 
     def _toggle_mic(self) -> None:
+        if _STANDALONE and not self.live_on:
+            profile = _load_saved_win_settings()
+            if profile.get("asr_mode", "deepgram") == "deepgram" and not profile.get("asr_api_key"):
+                self._open_ai_keys()
+                if not _load_saved_win_settings().get("asr_api_key"):
+                    self._show_caption("Cần khóa Deepgram để bật mic. Bạn vẫn có thể gõ lệnh.")
+                    return
         new_on = not self.live_on
         self._apply_live_state(new_on, status_hint="Listening" if new_on else "Paused")
         self._post_net("json", {"type": "live.start" if new_on else "live.stop", "data": {}})
@@ -686,6 +703,12 @@ class MiniSkydiveWindowsClient:
             return False, err_msg
 
     def _open_ai_keys(self) -> None:
+        if _STANDALONE:
+            from skydive_agent.windows_setup import setup_dialog
+            if setup_dialog(self.root):
+                self._hydrate_saved_settings_to_backend()
+                self._sync_runtime_config_from_backend()
+            return
         from skydive_agent.windows_provider_dialog import show_provider_dialog
 
         self._sync_runtime_config_from_backend()
@@ -874,7 +897,16 @@ class MiniSkydiveWindowsClient:
                 persist_rec["capture_max_edge"] = cap_payload["max_edge"]
             if "jpeg_quality" in cap_payload:
                 persist_rec["capture_jpeg_quality"] = cap_payload["jpeg_quality"]
-            _save_win_settings(persist_rec)
+            if _STANDALONE:
+                from skydive_agent.windows_setup import load_profile, settings, update_settings
+                merged = settings(update_settings(load_profile(), persist_rec))
+                payload["token"] = merged.get("token", "")
+                payload["asr"]["api_key"] = merged.get("asr_api_key", "")
+            try:
+                _save_win_settings(persist_rec)
+            except OSError:
+                status_notice_lbl.configure(text="Không thể lưu cấu hình vào hồ sơ Windows.")
+                return
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
                 self._sync_runtime_config_from_backend()
@@ -1197,14 +1229,14 @@ class MiniSkydiveWindowsClient:
             cfg_payload["url"] = _clean_ascii_field(str(saved["url"]))
         if saved.get("model"):
             cfg_payload["model"] = _clean_ascii_field(str(saved["model"]))
-        if saved.get("token"):
+        if saved.get("token") or (_STANDALONE and "token" in saved):
             cfg_payload["token"] = _clean_ascii_field(str(saved["token"]))
         if "virtual_cursor" in saved:
             cfg_payload["virtual_cursor"] = bool(saved["virtual_cursor"])
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
-        if saved.get("asr_api_key"):
+        if saved.get("asr_api_key") or (_STANDALONE and "asr_api_key" in saved):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
             cfg_payload["asr"] = asr_sec
@@ -1508,13 +1540,14 @@ class MiniSkydiveWindowsClient:
                             elif etype == "media.frame.request":
                                 req_id = d.get("request_id", "")
                                 try:
-                                    seq += 1
                                     fresh = await asyncio.to_thread(
                                         capture_windows_screen,
                                         max_edge=self.max_edge,
-                                        jpeg_quality=self.jpeg_quality,
-                                        seq=seq,
+                                        jpeg_quality=max(80, self.jpeg_quality),
+                                        seq=seq + 1,
                                     )
+                                    # The passive capture loop can also publish during the await.
+                                    seq += 1
                                     latest_sent_frame["frame"] = fresh
                                     await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
                                     await ws.send(json.dumps({
@@ -1691,23 +1724,22 @@ def _frozen_startup() -> None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
         sys.stderr = sys.stdout
+    global _STANDALONE
+    from skydive_agent.windows_setup import ORDER, data_dir, load_profile, serve, setup_dialog
     if len(sys.argv) == 3 and sys.argv[1] == "--local-brain":
-        from skydive_agent.cli import main as serve
-        serve(["serve", "--config", "config.toml", "--target", "windows", "--live",
-               "--host", "127.0.0.1", "--port", str(int(sys.argv[2]))])
+        os.chdir(data_dir())
+        serve(int(sys.argv[2]))
         raise SystemExit
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and sys.argv[1:] != ["--setup"]:
         return
-    folder = Path(sys.executable).resolve().parent
-    roots = (folder, folder.parent, folder.parent.parent, Path("D:/project/MiniSkydive"))
-    root = next((r for r in roots if (r / "config.toml").is_file()
-                 and (r / "windows" / "start_windows.bat").is_file()), None)
-    if root is None:
-        ctypes.windll.user32.MessageBoxW(None, "Đặt MiniSkydive.exe trong thư mục dự án có config.toml.", "MiniSkydive", 16)
-        raise SystemExit(1)
-    os.chdir(root)
-    os.environ.setdefault("MINISKYDIVE_START_MUTED", "1")
-    os.environ.setdefault("MINISKYDIVE_AUTO_ROUTE", "1")
+    _STANDALONE = True
+    profile = load_profile()
+    if sys.argv[1:] == ["--setup"] or not any(profile.get(name) for name in ORDER):
+        if not setup_dialog():
+            raise SystemExit
+        sys.argv[:] = sys.argv[:1]
+    os.chdir(data_dir())
+    os.environ["MINISKYDIVE_START_MUTED"] = "1"
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
@@ -1723,7 +1755,7 @@ def _frozen_startup() -> None:
             time.sleep(.12)
     if brain.poll() is None:
         brain.terminate()
-    ctypes.windll.user32.MessageBoxW(None, "Không thể mở máy chủ. Kiểm tra bằng start_windows.bat.", "MiniSkydive", 16)
+    ctypes.windll.user32.MessageBoxW(None, "Không thể mở máy chủ cục bộ. Hãy mở lại MiniSkydive VN từ menu Start.", "MiniSkydive", 16)
     raise SystemExit(1)
 
 

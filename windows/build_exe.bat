@@ -23,8 +23,11 @@ if not defined MINISKYDIVE_DIST_DIR set "MINISKYDIVE_DIST_DIR=%CD%\dist"
 if not exist "%MINISKYDIVE_BUILD_DIR%" mkdir "%MINISKYDIVE_BUILD_DIR%"
 set "ICON_ARG="
 if exist "assets\MiniSkydive.ico" set "ICON_ARG=--icon=assets\MiniSkydive.ico"
-set "VAD_ARG="
-if exist ".venv\Lib\site-packages\silero_vad\data\silero_vad.onnx" set VAD_ARG=--add-data="%CD%\.venv\Lib\site-packages\silero_vad\data\silero_vad.onnx;models"
+if not exist ".venv\Lib\site-packages\silero_vad\data\silero_vad.onnx" (
+    echo Install silero-vad with --no-deps before building.
+    exit /b 1
+)
+set VAD_ARG=--add-data="%CD%\.venv\Lib\site-packages\silero_vad\data\silero_vad.onnx;models"
 "%PY%" -m PyInstaller --noconfirm --noconsole --onefile --name MiniSkydive %ICON_ARG% %VAD_ARG% ^
  --paths "%CD%\src" --collect-submodules uvicorn --collect-submodules websockets --collect-binaries sherpa_onnx ^
  --hidden-import _cffi_backend --exclude-module pytest --exclude-module torch --exclude-module matplotlib ^

@@ -1373,6 +1373,10 @@ class SkydiveAppSession:
             caps = d.get("capabilities")
             if isinstance(caps, list):
                 self.client_capabilities = {str(c) for c in caps if isinstance(c, str)}
+            self.runtime.initial_frame_pull = (
+                self._resolved_target() == "windows" and self.mode == "drive"
+                and "fresh_frame" in self.client_capabilities
+            )
             if isinstance(d.get("live"), bool):
                 self.live_on = d["live"]
                 if not self.live_on:
