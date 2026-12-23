@@ -38,11 +38,11 @@ def test_deep_names_and_folder(tmp_path,local):
     folder.mkdir(parents=True)
     file = folder / "Đồ án_2026.txt"
     file.touch()
-    asyncio.run(search.open_named("do an 2026", "file", {}))
-    asyncio.run(search.open_named("thu muc rieng", "folder", {}))
+    asyncio.run(search.open_named("do an 2026", "file", {}, deep_search=True))
+    asyncio.run(search.open_named("thu muc rieng", "folder", {}, deep_search=True))
     assert local == [str(file), str(folder)]
     file.rename(folder / "New.md")
-    asyncio.run(search.open_named("new.md", "file", {}))
+    asyncio.run(search.open_named("new.md", "file", {}, deep_search=True))
     assert local[-1].endswith("New.md")
 
 
@@ -63,7 +63,7 @@ def test_ambiguity_and_select(tmp_path,local):
         (tmp_path / d).mkdir()
         (tmp_path / d / "Info.txt").touch()
     with pytest.raises(RuntimeError):
-        asyncio.run(search.open_named("Info", "file", {}))
+        asyncio.run(search.open_named("Info", "file", {}, deep_search=True))
     assert not local
     session = object.__new__(SkydiveAppSession)
     async def receive(kind, **kw):
@@ -71,7 +71,7 @@ def test_ambiguity_and_select(tmp_path,local):
             row = next(x for x in kw["rows"] if Path(x["detail"]).parent.name == "b")
             session._local_choice[1].set_result(row["token"])
     session.emit = receive
-    asyncio.run(search.open_named("Info", "file", {}, session.pick_local))
+    asyncio.run(search.open_named("Info", "file", {}, session.pick_local, deep_search=True))
     assert local == [str(tmp_path / "b/Info.txt")]
 
 
@@ -81,7 +81,7 @@ def test_unsafe_or_incomplete_never_auto_opens(tmp_path, local, name):
     (tmp_path / "file.exe").touch()
     (tmp_path / "file.lnk").touch()
     with pytest.raises(RuntimeError):
-        asyncio.run(search.open_named(name, "file", {}))
+        asyncio.run(search.open_named(name, "file", {}, deep_search=True))
     assert not local
 
 
@@ -109,3 +109,62 @@ def test_find_only_does_not_launch(tmp_path,local):
     with pytest.raises(RuntimeError):
         asyncio.run(search.open_named("info.txt","file",{},select_only=True))
     assert not local
+
+
+@pytest.mark.parametrize("goal,deep", [
+    ("Mở Notepad", False), ("Bật app ChatGPT", False), ("mở file report.txt", False),
+    ("Tìm và mở thư mục Dự án", True), ("Tìm ứng dụng Paint", True),
+    ("find and open file demo.txt", True), ("Mở thư mục Tìm hiểu", False),
+])
+def test_only_explicit_find_enables_deep_search(goal, deep):
+    assert match_windows_launch(goal).args["deep_search"] is deep
+
+
+@pytest.mark.parametrize("case", ["known", "missing", "partial", "duplicate", "unsafe", "unknown_app"])
+def test_plain_open_never_waits_on_picker_or_scans_disks(case, local, tmp_path, monkeypatch):
+    from skydive_agent.actions import windows_executor as win
+    from types import SimpleNamespace
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    target = a / ("report.exe" if case == "unsafe" else "report.txt")
+    if case != "missing":
+        target.touch()
+    if case == "duplicate":
+        (b / "report.txt").touch()
+    monkeypatch.setattr(search, "favorites", lambda: [a, b])
+    forbidden = Mock(side_effect=AssertionError("unexpected deep search or picker"))
+    monkeypatch.setattr(search, "drives", forbidden)
+    monkeypatch.setattr(search.Search, "scan", forbidden)
+    monkeypatch.setattr(search.Search, "apps", lambda *_: None)
+    monkeypatch.setattr(win, "sys", SimpleNamespace(platform="win32"))
+    ex = win.WindowsExecutor()
+    ex.local_picker = forbidden
+    goal = "mở tệp " + ("rep" if case == "partial" else target.name)
+    if case == "unknown_app":
+        goal = "Bật app Unknown"
+    result = asyncio.run(ex.execute(match_windows_launch(goal), None))
+    forbidden.assert_not_called()
+    if case == "known":
+        assert result.ok and local == [str(target)]
+    else:
+        assert not result.ok and not local and "Tìm và mở" in result.error
+
+
+def test_known_windows_tool_skips_catalog_and_picker(tmp_path, local, monkeypatch):
+    from skydive_agent.actions import windows_executor as win
+    from types import SimpleNamespace
+
+    tool = tmp_path / "System32" / "notepad.exe"
+    tool.parent.mkdir()
+    tool.touch()
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    forbidden = Mock(side_effect=AssertionError("unexpected enumeration"))
+    monkeypatch.setattr(search.launch, "packaged_target", forbidden)
+    monkeypatch.setattr(win, "sys", SimpleNamespace(platform="win32"))
+    ex = win.WindowsExecutor()
+    ex.local_picker = forbidden
+    result = asyncio.run(ex.execute(match_windows_launch("mở Notepad"), None))
+    forbidden.assert_not_called()
+    assert result.ok and local == [str(tool)]

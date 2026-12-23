@@ -136,8 +136,9 @@ def _listing(folder: str, modified: int) -> tuple[tuple[str, ...], str]:
 
 
 class Search:
-    def __init__(self, name: str, kind: str, select_only=False):
+    def __init__(self, name: str, kind: str, select_only=False, *, deep_search=False):
         self.select_only = select_only
+        self.deep_search = deep_search or select_only
         self.name = name
         self.kind = kind
         self.needle = folded(name)
@@ -185,6 +186,14 @@ class Search:
             self.record(0, Hit(self.name, mapped, "Ứng dụng"))
             return
         key = self.needle.removesuffix(".exe")
+        # Resolve common Windows tools before starting PowerShell on a cold launch.
+        if not self.deep_search and mapped.lower().endswith(".exe") and self.name.casefold() in aliases:
+            system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            for folder in (system / "System32", system):
+                target = folder / mapped
+                if target.is_file():
+                    self.record(0, Hit(self.name, str(target), "Ứng dụng"))
+                    return
         # Warm the current user's Start list, then match display names with accents folded.
         launch.packaged_target(self.name)
         for title, appid in launch._catalog.items():
@@ -273,10 +282,9 @@ class Search:
     def run(self, aliases):
         if not self.needle:
             raise ValueError("Hãy nhập tên cần tìm.")
-        roots = drives()
         if re.match(r"^[a-zA-Z]:[\\/]", self.name):
             path = Path(self.name)
-            if Path(path.anchor) not in roots or not path.exists():
+            if Path(path.anchor) not in drives() or not path.exists():
                 return
             folder = path.is_dir()
             if self.kind == "folder" and not folder or self.kind == "file" and folder:
@@ -291,6 +299,16 @@ class Search:
             self.apps(aliases)
             if self.exact() or self.stop.is_set():
                 return
+        if not self.deep_search:
+            # Ordinary opens never traverse disks. Check only direct children
+            # of common folders, and never treat a loose executable as an app.
+            if self.kind != "app":
+                for folder in favorites():
+                    if self.stop.is_set():
+                        return
+                    self.visit(str(folder))
+            return
+        roots = drives()
         priority = [p for p in favorites() if Path(p.anchor) in roots and p.is_dir()]
         self.scan(roots, priority)
 
@@ -300,18 +318,25 @@ class Search:
 Picker = Callable[[Search, asyncio.Task], Awaitable[Hit | None]]
 
 
-async def open_named(name: str, kind: str, aliases: dict, picker: Picker | None = None, select_only=False):
-    query = Search(name, kind, select_only)
+async def open_named(name: str, kind: str, aliases: dict, picker: Picker | None = None, select_only=False,
+                     *, deep_search=False):
+    query = Search(name, kind, select_only, deep_search=deep_search)
     worker = asyncio.create_task(asyncio.to_thread(query.run, aliases))
     try:
         chosen = None
-        if picker:
+        if query.deep_search and picker:
             chosen = await picker(query, worker)
         if chosen is None:
             await worker
             matches = query.exact()
             if len(matches) == 1 and not matches[0].confirm and not select_only:
                 chosen = matches[0]
+            elif not query.deep_search:
+                noun = {"folder": "thư mục", "file": "tệp", "app": "ứng dụng"}.get(kind, "mục")
+                target = f"{noun} {name}" if kind != "any" else name
+                if matches:
+                    raise RuntimeError(f"Cần xác nhận {noun} này. Nói “Tìm và mở {target}” để chọn.")
+                raise RuntimeError(f"Chưa thấy {noun} này. Bạn có thể ghi rõ tên hoặc nói “Tìm và mở {target}”.")
             elif query.results():
                 raise RuntimeError("Có nhiều kết quả hoặc cần xác nhận. Hãy chọn trong MiniSkydive Windows.")
             else:

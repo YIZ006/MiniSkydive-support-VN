@@ -36,7 +36,7 @@ While using the Windows HTTP session, add a detail by voice or text, for example
 
 In Windows HTTP VLM mode, use “Mở app ChatGPT”, “Mở web ChatGPT”, “Mở file báo cáo tháng 5.pdf”, “Mở thư mục Dự án”, or “Tìm và mở ứng dụng …”. Use quotes around names with conjunctions, such as “Mở file "Học và làm.txt"”. A full local drive path also works. “Tìm file …” lists matches for selection.
 
-The local resolver checks installed apps, App Paths, executables on PATH and Start Menu shortcuts. It checks common folders and local drive roots first, then searches deeper across fixed and removable drives. Search results appear as they arrive. A unique exact match in a priority scope can open immediately. Otherwise select a result and press Enter, or cancel with Esc. Ties, partial names and portable executables require a choice. Inspect the displayed path before opening. The list shows up to 200 matches. Inaccessible locations, network drives and linked directory subtrees are skipped. Names are cached in process memory. No new on-disk index is built. Existing task history and screen capture settings still apply.
+“Mở” và “Bật” dùng danh sách ứng dụng, đường dẫn được chỉ định hoặc các tệp và thư mục nằm ngay trong các vị trí quen thuộc như Desktop, Downloads và Documents. Nếu không có một kết quả rõ ràng và an toàn, thanh nổi sẽ gợi ý cách tìm. Hộp tìm kiếm chỉ dành cho yêu cầu tìm rõ ràng như “Tìm tệp báo cáo” hoặc “Tìm và mở thư mục Dự án”. Khi tìm sâu, hãy kiểm tra đường dẫn rồi nhấn Enter để chọn hoặc Esc để hủy. Tệp thực thi tìm thấy trên ổ đĩa cần được xác nhận.
 
 ### Minecraft Java single-player experiment
 
