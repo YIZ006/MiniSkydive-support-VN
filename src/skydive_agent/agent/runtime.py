@@ -936,7 +936,7 @@ class SkyDiveRuntime:
         instant_cmd = None if proactive_watch or early_partial else match_instant_clear(goal)
         if not (proactive_watch or early_partial or instant_cmd) and self._resolved_target() == "windows":
             instant_cmd = match_windows_launch(goal)
-        local_action = instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url", "minecraft_tree")
+        local_action = instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url", "minecraft_tree", "sudoku")
         self._accept_details = not (instant_cmd or proactive_watch or early_partial)
         if not instant_cmd and not self._server_len_checked:
             self._server_len_checked = True

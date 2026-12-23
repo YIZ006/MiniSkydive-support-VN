@@ -41,6 +41,8 @@ _SYNONYMS = {
 def pending_launch(text: str) -> bool:
     """A partial filename may be followed by an extension or a different target."""
     plain = _plain(text)
+    if re.search(r"\bsu\s*do\s*ku\b", plain):
+        return True
     if re.search(r"\b(?:browser|trinh duyet)\b", plain):
         return False
     return bool(_OPEN.match(plain + " ") or "minecraft" in plain.replace(" ", "") or re.match(r"di (?:den|toi) (?:cai )?cay", plain))
@@ -52,6 +54,16 @@ def match_windows_launch(text: str) -> ActionCommand | None:
         return None
     original = text.strip().rstrip(" .!…")
     plain = _plain(original)
+    sudoku = re.fullmatch(
+        r"(?:(?:hay|ban|mini|giup toi|giup minh|please) )*"
+        r"(giai|choi|dien|goi y|solve|play|hint)(?: giup (?:minh|toi))? "
+        r"(?:(?:game|ban|tro choi) )?su\s*do\s*ku"
+        r"(?: (?:nay|tren man hinh|dang mo|hien tai))?"
+        r"(?: (mot o|1 o|mot buoc|1 buoc|tiep))?(?: (?:giup minh|giup toi|nhe|di))?", plain)
+    if sudoku:
+        mode = ("hint" if sudoku[1] in ("goi y", "hint") else
+                "step" if sudoku[2] and sudoku[2] != "tiep" else "solve")
+        return ActionCommand(verb="sudoku", args={"mode": mode}, raw="sudoku " + mode)
     game = r"(?:trong )?mine\s*craft(?: java)?"
     walk = r"(?:(?:hay|giup toi) )?(?:di|di chuyen|tien) (?:toi|den|lai gan) (?:cai |than )?cay(?: gan nhat)?"
     if re.fullmatch(rf"(?:{game}[,:]? {walk}|{walk} {game})", plain):

@@ -8,7 +8,9 @@
 
 Chạy bộ cài MSI, sau đó mở **MiniSkydive VN** từ Start. Bản cài đã gồm Python và dịch vụ chạy trên máy. Nhập ít nhất một khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ tiếng Việt. Nhập thêm khóa **Deepgram** để dùng mic. Các dịch vụ AI cần kết nối mạng và có thể tính phí theo tài khoản.
 
-Bản MSI v1.1.0 tích hợp Rust để thu nhỏ ảnh màn hình trên Windows x64. Mini tự dùng Pillow khi máy không hỗ trợ. Người dùng bản MSI không cần cài Rust. Xem [hướng dẫn cài đặt, kiểm tra SHA-256 và đo hiệu năng](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy.
+Bản MSI v1.2.0 tích hợp Rust để thu nhỏ ảnh màn hình trên Windows x64. Mini tự dùng Pillow khi máy không hỗ trợ. Người dùng bản MSI không cần cài Rust. Xem [hướng dẫn cài đặt, kiểm tra SHA-256 và đo hiệu năng](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy.
+
+Trong bản Windows 1.2.0, mở một bàn Sudoku 9×9 rõ nét rồi thử **Gợi ý Sudoku**, **Giải Sudoku một ô** hoặc **Giải Sudoku**. Giữ game ở phía trước. Nhấn Esc để dừng. [Cách dùng Sudoku và nhận tiếng Việt trực tiếp](docs/windows.md#sudoku-trên-màn-hình).
 
 ---
 

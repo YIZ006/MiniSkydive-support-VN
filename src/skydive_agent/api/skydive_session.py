@@ -365,6 +365,22 @@ class _SkydiveWireExecutor:
                 self._session.append_task_note(text)
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
 
+        if verb == "sudoku":
+            session = self._session
+            if session.mode != "drive" or not session.drive_consent or session._resolved_target() != "windows":
+                return ActionResult(command=cmd, ok=True, simulated=True)
+            from ..actions.sudoku import play
+            try:
+                await session.emit("say", text="Đang đọc Sudoku. Giữ bàn ở phía trước. Esc để dừng.")
+                report = await play(self._local_executor(), cmd.args["mode"],
+                                    session.runtime._resume_event, session.runtime._cancel_event)
+            except Exception as exc:
+                return ActionResult(command=cmd, ok=False, error=str(exc),
+                                    elapsed_ms=(time.perf_counter()-t0)*1000)
+            await session.emit("say", text=report)
+            session.append_task_note(report)
+            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter()-t0)*1000)
+
         if verb == "minecraft_tree":
             if self._session.mode == "dry-run" or self._session._resolved_target() != "windows":
                 return ActionResult(command=cmd, ok=True, simulated=True)
@@ -595,6 +611,7 @@ class SkydiveAppSession:
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._partial_asr_task: asyncio.Task[Any] | None = None
+        self._live_speech = None
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
@@ -1158,6 +1175,9 @@ class SkydiveAppSession:
             await self.runtime.submit_text(goal, source=source, wait=False)
 
     def _cancel_partial_asr(self) -> None:
+        if self._live_speech is not None:
+            self._live_speech.cancel()
+            self._live_speech = None
         t = self._partial_asr_task
         if t is not None and not t.done():
             t.cancel()
@@ -1229,12 +1249,14 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run_partial())
         self._partial_asr_task = t
 
-    def _spawn_asr_job(self, pcm16k: bytes) -> None:
+    def _spawn_asr_job(self, pcm16k: bytes, stream=None) -> None:
         generation = self.intake.generation
 
         async def _recognize() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = await stream.result() if stream is not None else None
+                if asr_ev is None and generation == self.intake.generation:
+                    asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
                 if generation != self.intake.generation:
                     return
                 transcript = asr_ev.text.strip()
@@ -1268,6 +1290,8 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run())
 
         def release(job):
+            if stream is not None:
+                stream.cancel()
             self._asr_in_flight = max(0, self._asr_in_flight - 1)
             if not self._asr_in_flight and not self.runtime.vad.in_speech and not self.intake.jobs:
                 self.runtime.set_soft_pause(False)
@@ -1332,20 +1356,37 @@ class SkydiveAppSession:
                         self._last_early_partial_len = 0
                         self._utterance_emitted_ink = False
                         self._cancel_partial_asr()
+                        if (self._resolved_target() == "windows" and self.runtime.cfg.vad.streaming_partial
+                                and self.runtime.cfg.vad.sample_rate == 16000):
+                            from ..audio.deepgram_live import start_live
+
+                            async def partial(text, gen=self._utterance_gen):
+                                if gen == self._utterance_gen and self.live_on and text != self._last_partial_text:
+                                    self._last_partial_text = text
+                                    await self.emit("live.transcript", role="user", text=text, final=False)
+
+                            self._live_speech = start_live(self.runtime.asr, 16000, partial)
+                            if self._live_speech is not None:
+                                self._live_speech.push(ev.pcm)
                         print(f"[VAD] speech_start prob={ev.speech_prob}", flush=True)
                         # Instantly soft-pause pending GUI clicks (both user tasks and proactive screen watch!)
                         if self.runtime._state in ("running", "watching"):
                             self.runtime.set_soft_pause(True)
                         await self.emit("live.activity", who="user", active=True)
                         await self.set_label("Listening")
-                    elif ev.kind == "speech_partial":
+                    elif ev.kind == "speech_chunk" and self._live_speech is not None:
+                        self._live_speech.push(ev.pcm)
+                    elif ev.kind == "speech_partial" and self._live_speech is None:
                         self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
                     elif ev.kind == "speech_end":
+                        stream, self._live_speech = self._live_speech, None
+                        if stream is not None:
+                            stream.end(ev.pcm)
                         self._utterance_gen += 1
                         self._cancel_partial_asr()
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
-                        self._spawn_asr_job(ev.pcm)
+                        self._spawn_asr_job(ev.pcm, stream)
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
@@ -1471,6 +1512,7 @@ class SkydiveAppSession:
         if etype == "live.start":
             self.live_on = True
             self._watch_paused_by_escape = False
+            self._cancel_partial_asr()
             self.runtime.vad.reset()
             if hasattr(self.runtime.asr, "prewarm"):
                 asyncio.create_task(self._prewarm_asr())

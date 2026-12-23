@@ -149,12 +149,15 @@ def smooth(t):
 
 @lru_cache(24)
 def face(size, bold=False):
-    for name in (("seguisb.ttf", "tahomabd.ttf") if bold else ("segoeui.ttf", "tahoma.ttf")):
+    names = ("seguisb.ttf", "tahomabd.ttf") if bold else ("segoeui.ttf", "tahoma.ttf")
+    variant = "Arial Bold.ttf" if bold else "Arial.ttf"
+    for name in (*names, "/System/Library/Fonts/Supplemental/" + variant,
+                 "/Library/Fonts/" + variant, "DejaVuSans.ttf", "Arial.ttf"):
         try:
             return ImageFont.truetype(name, size)
         except OSError:
             continue
-    return ImageFont.truetype("DejaVuSans.ttf", size)
+    return ImageFont.load_default(size=size)
 
 
 def display_text(text):
@@ -175,9 +178,10 @@ def _extra_face(name, size):
 def _font_for(char, size):
     """Pillow has no Windows font linking. Compare to the font's missing glyph."""
     primary = face(size)
-    if ord(char) < 0x2000:
+    if ord(char) < 128:
         return primary
-    for name in (None, "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf", "msgothic.ttc"):
+    for name in (None, "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf", "msgothic.ttc",
+                 "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Helvetica.ttc"):
         font = primary if name is None else _extra_face(name, size)
         if font and bytes(font.getmask(char)) != bytes(font.getmask("\u0378")):
             return font

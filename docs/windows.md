@@ -1,8 +1,8 @@
 # MiniSkydive for Windows 10/11 (x64)
 
-## Cài MiniSkydive VN 1.1.0
+## Cài MiniSkydive VN 1.2.0
 
-1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.1.0/MiniSkydive-VN-1.1.0-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.1.0/MiniSkydive-VN-1.1.0-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.1.0-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
+1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.2.0/MiniSkydive-VN-1.2.0-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.2.0-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
 2. Đóng phiên MiniSkydive cũ sau khi lưu công việc. Chạy MSI và mở **MiniSkydive VN** trong Start. Python và dịch vụ nội bộ đã đi kèm. Máy cần có mạng để gọi AI.
 3. Nhập ít nhất một khóa AI rồi chọn **Lưu và mở**. Khi gặp giới hạn HTTP 429, ứng dụng thử theo thứ tự Agnes AI → Gemini → xKiro và bỏ qua dịch vụ thiếu khóa. Cửa sổ chỉ kiểm tra định dạng. Dịch vụ xác thực khi nhận yêu cầu.
 4. Mic mặc định tắt. Thêm khóa **Deepgram** để nói tiếng Việt với Nova-3. Có thể gõ ngay khi chưa có khóa Deepgram. Nhấp phải thanh nổi và chọn **Cài đặt** → **Khóa AI** hoặc **Giọng nói** để thay đổi khóa. Để trống các ô khóa để giữ nguyên.
@@ -12,9 +12,23 @@ Khi bạn giao việc, AI có thể nhận ảnh màn hình, nội dung lệnh v
 
 Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydive-VN\profile.dpapi` và lịch sử trong thư mục `runs` bên cạnh. Bản cài dùng hồ sơ riêng, giữ nguyên cấu hình của bản chạy từ mã nguồn. Gỡ trong Windows Settings → Apps. Hồ sơ và lịch sử vẫn còn sau khi gỡ. Nếu muốn xóa hẳn, đóng ứng dụng và xóa thư mục `%LOCALAPPDATA%\MiniSkydive-VN` sau khi sao lưu dữ liệu cần giữ.
 
+## Sudoku trên màn hình
+
+Mở một bàn Sudoku 9×9 tiêu chuẩn trên màn hình chính. Để cả 10 đường kẻ mỗi chiều hiện rõ và tắt ghi chú bút chì. Phóng to nếu số nhỏ. Giữ cửa sổ game ở phía trước. Game cần hỗ trợ chọn ô bằng chuột và nhập số từ bàn phím.
+
+- **Gợi ý Sudoku** chỉ đọc vị trí và số của ô trống đầu tiên.
+- **Giải Sudoku một ô** điền một số rồi dừng.
+- **Giải Sudoku** điền lần lượt các ô trống và kiểm tra lại từng nước. Nhấn Esc hoặc nút dừng để ngắt.
+
+Ba lệnh trên dùng ảnh màn hình gốc và bộ giải cục bộ. Mini chỉ nhập khi đọc được một bàn có đúng một nghiệm. Nếu bàn bị che, đổi cửa sổ, số không hiện như dự kiến hoặc game mở hộp thoại chiến thắng, Mini dừng và có thể chưa xác nhận được ô cuối. Bàn biến thể, ô có ghi chú nhỏ, bàn chỉ dùng nút số trên trang hoặc phông cách điệu chưa được hỗ trợ.
+
+## Nhận tiếng Việt trực tiếp
+
+Với Deepgram mặc định trên Windows, khi bật mic và chế độ nhận tạm, Mini gửi lần lượt các đoạn giọng nói qua WebSocket. Chữ tạm có thể thay đổi. Mini chờ kết quả cuối mới thực hiện lệnh. Khi mất kết nối, Mini có thể gửi lại cả câu tới cùng dịch vụ qua REST. Có thể đặt `MINISKYDIVE_DEEPGRAM_STREAM=0` để dùng luồng REST cũ. Tắt mic để đóng luồng nghe.
+
 ## Khi khởi động gặp lỗi kết nối
 
-Bản 1.1.0 đợi dịch vụ trên máy trả về cấu hình trong tối đa 60 giây trước khi mở thanh nổi. Nếu dịch vụ thoát sớm, hãy ghi lại mã lỗi. Với bản MSI, mở **MiniSkydive VN** từ Start. Với mã nguồn, chạy lại **windows\install_windows.bat** nếu thiếu thư viện, rồi mở **windows\start_windows.bat**. Nếu đã đặt **PORT_BRAIN**, kiểm tra dịch vụ đang dùng cổng đó. Không cần gửi khóa API khi báo lỗi.
+Mini đợi dịch vụ trên máy trả về cấu hình trong tối đa 60 giây trước khi mở thanh nổi. Nếu dịch vụ thoát sớm, hãy ghi lại mã lỗi. Với bản MSI, mở **MiniSkydive VN** từ Start. Với mã nguồn, chạy lại **windows\install_windows.bat** nếu thiếu thư viện, rồi mở **windows\start_windows.bat**. Nếu đã đặt **PORT_BRAIN**, kiểm tra dịch vụ đang dùng cổng đó. Không cần gửi khóa API khi báo lỗi.
 
 ## Screen annotations on Windows
 

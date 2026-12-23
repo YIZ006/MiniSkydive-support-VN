@@ -9,7 +9,7 @@ import msilib as m
 from msilib import schema, sequence
 
 NAME = "MiniSkydive VN"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 UPGRADE = "{488D532F-2675-4070-A286-8A67DDEF5C6A}"
 ROOT = Path(__file__).resolve().parents[1]
 

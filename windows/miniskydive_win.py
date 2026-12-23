@@ -1337,11 +1337,19 @@ class MiniSkydiveWindowsClient:
 
                             audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
 
-                            def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
+                            def enqueue(data, target=audio_q):
+                                if not self.live_on or target is not audio_q or self.stop_flag.is_set():
+                                    return
+                                if target.full():
+                                    target.get_nowait()
+                                target.put_nowait(data)
+
+                            def cb(indata: Any, _frames: int, _time_info: Any, _status: Any,
+                                   deliver=enqueue) -> None:
                                 if self.live_on and not self.stop_flag.is_set():
                                     data = bytes(indata)
                                     try:
-                                        loop.call_soon_threadsafe(audio_q.put_nowait, data)
+                                        loop.call_soon_threadsafe(deliver, data)
                                     except Exception:
                                         pass
 
@@ -1351,7 +1359,7 @@ class MiniSkydiveWindowsClient:
                                 if not self.live_on or self.stop_flag.is_set():
                                     break
                                 try:
-                                    blk = max(256, int(round(rate_try * 0.04)))
+                                    blk = max(256, int(round(rate_try * 0.02)))
                                     with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
                                         opened_rate = rate_try
                                         warned_unavailable = False
