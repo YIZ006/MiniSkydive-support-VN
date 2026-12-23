@@ -161,7 +161,13 @@ def build_system_prompt(target: str = "macos", *, host_platform: str | None = No
         .replace("__RUN_BASH_SHELL_HINT__", shell_hint)
         .replace("__DEVICE_INTRO__", profile["device_intro"])
         .replace("__STROKE_HINT__", profile["stroke_hint"])
-        .replace("__PLATFORM_TIPS__", profile["platform_tips"])
+        .replace("__PLATFORM_TIPS__", profile["platform_tips"] + (
+            "\nOn Windows, pen, marker, label and styled ellipses persist until explicitly cleared. "
+            "Use label X Y \"text\" size=18 color=white bg=on. Default to primary display. "
+            "Append display=1 for the second display, or space=desktop for absolute desktop pixels "
+            "including negative coordinates only when explicitly specified. Clear only on request "
+            "with clear or clear display=1. Never use mouse drags for desktop annotations."
+            if resolved == "windows" else ""))
         .replace("__OVERLAY_SURFACE_RULE__", profile["overlay_surface_rule"])
         .replace("__CANVAS_APP_EXAMPLE__", profile["canvas_app_example"])
     )

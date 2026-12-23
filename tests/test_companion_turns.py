@@ -9,7 +9,7 @@ import pytest
 from skydive_agent.actions.executor import DryRunExecutor
 from skydive_agent.agent.runtime import SkyDiveRuntime
 from skydive_agent.api.skydive_session import SkydiveAppSession
-from skydive_agent.api.task_intake import intent
+from skydive_agent.api.task_intake import control
 from skydive_agent.audio.asr import MockASR
 from skydive_agent.config import AppConfig, VADConfig
 from skydive_agent.llm.client import LLMCallResult
@@ -27,6 +27,9 @@ class FakeModel:
         self.gate = asyncio.Event()
         self.entered = asyncio.Event()
         self.active = self.peak = 0
+
+    async def classify_turn(self, messages):
+        return "A"
 
     async def stream_fast_action(self, messages):
         self.active += 1
@@ -80,7 +83,7 @@ async def start(folder, planning=False):
 
 async def finish(session):
     for _ in range(300):
-        if session.runtime.is_idle and not session.intake.waiting:
+        if session.runtime.is_idle and not session.intake.waiting and not session.intake.jobs:
             return
         await asyncio.sleep(.01)
     raise AssertionError("session did not become idle")
@@ -109,7 +112,7 @@ def test_addition_keeps_work_and_invalidates_stale_completion(tmp_path,planning)
 def test_fifo_and_no_replay(tmp_path):
     async def run():
         s,llm=await start(tmp_path)
-        for text in ["Việc mới: dịch bài", "Việc mới: dịch bài","Sau đó soạn thư"]:
+        for text in ["Việc mới: dịch bài", "Việc mới: dịch bài","Việc mới: soạn thư"]:
             await s._start_task(text, source="voice")
         assert len(s.intake.waiting)==2
         llm.gate.set()
@@ -182,10 +185,12 @@ def test_anchor_and_antialias(scale,w,h):
     sp=lambda v:max(1,round(v*scale))
     ui=SimpleNamespace(sp=sp,client=SimpleNamespace(screen_w=w,screen_h=h),w=sp(240)+2*sp(30),
                        h=2*sp(18),anchor=w//2,top=16,root=Mock(),surface=Mock(visible=False),
-                       popup=Mock(visible=False),editor_rect=None)
+                       popup=Mock(visible=False),editor_rect=None, dock=sp(18), width=sp(240), header=0, extra=0)
     FloatingCompanion.position(ui)
     for i in range(11):
         width=round(sp(240)-sp(110)*smooth(i*.1))
+        ui.width = width
+        FloatingCompanion.position(ui)
         im=plate(width,ui.h,sp(15),i*.02,0.,0.)
         assert ui.x+ui.w-sp(30)-ui.h//2==ui.anchor
         edge=im.getchannel("A").crop((sp(15),sp(15),sp(15)+ui.h//2,sp(15)+ui.h//2))
@@ -194,12 +199,12 @@ def test_anchor_and_antialias(scale,w,h):
 
 
 @pytest.mark.parametrize("text,category",[
-    ("Dùng chữ đậm", "detail"), ("Đừng nhập nữa", "detail"),
-    ("Dừng lại đi", "stop"), ("Dừng việc này và mở Notepad", "redirect"),
-    ("Đổi sang việc khác", "redirect"), ("Tạo tài liệu mới", "new"),
+    ("Dùng chữ đậm", None), ("Đừng nhập nữa", None), ("Dừng lại đi", "S"),
+    ("Đổi hướng: mở Notepad", "R"), ("Việc mới: soạn email", "N"), ("Mở Excel", None),
 ])
-def test_conversation_intent(text,category):
-    assert intent(text,"Viết báo cáo")[0]==category
+def test_explicit_controls(text,category):
+    assert control(text)[0]==category
+
 
 def test_long_caption_layout_is_lossless_and_stable():
     font=SimpleNamespace(getlength=len)
@@ -220,4 +225,59 @@ def test_pause_stop_while_waiting_for_final_transcript(tmp_path):
         await finish(s)
         assert [c.verb for c in s.runtime.executor.executed]==["type"]
         assert s._tasks["1"]["state"]=="stopped"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("decision",["A","N","R","S","U","unexpected"])
+def test_turn_uses_only_the_label(tmp_path,decision):
+    async def run():
+        s,llm=await start(tmp_path)
+        utterance="Mở Excel lấy số liệu"
+        llm.classify_turn=AsyncMock(return_value=decision)
+        await s._start_task(utterance,source="voice")
+        payload=json.loads(llm.classify_turn.await_args.args[0][1]["content"])
+        assert payload["current"]=="Viết báo cáo" and payload["utterance"]==utterance
+        assert ("type" in payload["progress"]) and "first" not in str(payload)
+        llm.gate.set()
+        await finish(s)
+        assert s._tasks["1"]["state"]==("stopped" if decision in ("S","R") else "done")
+        assert len(s._tasks)==(2 if decision in ("N","R") else 1)
+        if decision=="A":
+            assert utterance in llm.requests[-1] and len(llm.requests)==2
+        if decision in ("U","unexpected"):
+            assert len(llm.requests)==1
+    asyncio.run(run())
+
+
+def test_stop_while_ai_is_pending(tmp_path):
+    async def run():
+        s,llm=await start(tmp_path)
+        ready=asyncio.Event()
+        async def slow(context):
+            ready.set()
+            await asyncio.sleep(30)
+            return "A"
+        llm.classify_turn=slow
+        await asyncio.wait_for(s.handle_json('{"type":"input.text.append","data":{"text":"lấy số liệu"}}'),.5)
+        await asyncio.wait_for(ready.wait(),.5)
+        assert not s.runtime._resume_event.is_set()
+        await s.handle_json('{"type":"computer.input.nack","data":{"scope":"user"}}')
+        await finish(s)
+        assert not s.intake.jobs and s._tasks["1"]["state"]=="stopped"
+        assert len(llm.requests)==1 and not s.intake.waiting
+    asyncio.run(run())
+
+
+def test_timeout_resumes_without_guessing(tmp_path,monkeypatch):
+    async def run():
+        s,llm=await start(tmp_path)
+        async def slow(context):
+            await asyncio.sleep(2)
+        llm.classify_turn=slow
+        monkeypatch.setattr("skydive_agent.api.task_intake.TIMEOUT",.01)
+        await s._start_task("làm cái kia",source="text")
+        assert s.runtime._resume_event.is_set() and not s.intake.waiting
+        llm.gate.set()
+        await finish(s)
+        assert len(llm.requests)==1
     asyncio.run(run())

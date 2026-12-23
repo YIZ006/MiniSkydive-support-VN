@@ -33,8 +33,8 @@ Requirements: **Python 3.11 or 3.12** (`python --version`), Git, and PowerShell/
 
 ```powershell
 # 1. Clone this repository
-git clone <THIS_REPO_URL>
-cd MiniSkydive
+git clone https://github.com/YIZ006/MiniSkydive-support-VN.git
+cd MiniSkydive-support-VN
 
 # 2. Create virtual environment & install dependencies (using uv if available, or python -m venv)
 python -m venv .venv

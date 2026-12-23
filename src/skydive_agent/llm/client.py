@@ -229,6 +229,18 @@ class UnifiedDualModeLLM:
             payload["chat_template_kwargs"] = template_kwargs
         return payload
 
+    async def classify_turn(self, messages: list[dict[str, Any]]) -> str:
+        """A single text-only decision, isolated from action generation."""
+        payload = self.build_fast_action_payload(messages)
+        payload.update(max_tokens=512, temperature=0, stream=False)
+        payload.pop("stream_options", None)
+        if self.cfg.base_url.rstrip("/") == "https://apihub.agnes-ai.com/v1":
+            payload.update(thinking={"type": "disabled"}, reasoning_effort="none")
+        response = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
+        RateLimited.check(response)
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]["content"].strip().upper()
+
     def build_low_reflect_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.cfg.model,

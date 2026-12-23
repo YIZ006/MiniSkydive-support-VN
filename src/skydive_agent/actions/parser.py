@@ -22,9 +22,9 @@ _OVERLAY_ALIASES = {
     "clear_ink": "clear", "clear_overlay": "clear", "clear_draw": "clear",
 }
 _OVERLAY_OPTIONS = {
-    "pen": {"color", "width", "ttl"},
-    "marker": {"color", "width", "ttl"},
-    "label": {"color", "bg", "ttl"},
+    "pen": {"color", "width", "ttl", "display", "space"},
+    "marker": {"color", "width", "ttl", "display", "space"},
+    "label": {"color", "bg", "ttl", "display", "size", "space"},
     "caption": {"ttl"},
     "clear": set(),
 }
@@ -51,6 +51,15 @@ def _parse_xy(raw_x: str, raw_y: str) -> tuple[int, int]:
         fx *= 1000.0
         fy *= 1000.0
     return max(0, min(10_000, int(round(fx)))), max(0, min(10_000, int(round(fy))))
+
+
+def _overlay_xy(a, b, args):
+    if args.get("space") != "desktop":
+        return _parse_xy(a, b)
+    pair = (round(float(a)), round(float(b)))
+    if max(map(abs, pair)) > 100000:
+        raise ValueError("Invalid desktop coordinates")
+    return pair
 
 
 def _clean_line(raw: str) -> str:
@@ -114,7 +123,15 @@ def _parse_overlay_options(body: str, allowed: set[str]) -> tuple[str, dict] | N
             elif not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                 return None
             args[key] = value
-        elif key == "width":
+        elif key == "display":
+            if not value.isdecimal() or int(value) > 127:
+                return None
+            args[key] = int(value)
+        elif key == "space":
+            if value != "desktop":
+                return None
+            args[key] = value
+        elif key in ("width", "size"):
             raw_w = value.lower().removesuffix("px")
             width = float(raw_w)
             if not math.isfinite(width) or width <= 0:
@@ -137,7 +154,7 @@ def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | No
     """If a model emits `circle`/`ellipse` WITH overlay options (`color=`/`width=`/`ttl=`),
     convert it into a smooth closed `pen`/`marker` overlay polyline so it renders on the
     transparent GPU canvas instead of dragging the OS mouse or getting dropped."""
-    parsed = _parse_overlay_options(body, {"color", "width", "ttl"})
+    parsed = _parse_overlay_options(body, {"color", "width", "ttl", "display", "space"})
     if parsed is None:
         return None
     coord_body, opts = parsed
@@ -154,7 +171,7 @@ def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | No
         if t:
             nums.append(t)
     if verb == "circle" and len(nums) >= 3:
-        cx, cy = _parse_xy(nums[0], nums[1])
+        cx, cy = _overlay_xy(nums[0], nums[1], opts)
         r = max(2, min(2000, int(round(float(nums[2].strip("()[]"))))))
         segs = max(12, min(48, int(round(float(nums[3].strip("()[]")))))) if len(nums) >= 4 else 24
         pts = [
@@ -162,7 +179,7 @@ def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | No
             for i in range(segs + 1)
         ]
     elif verb == "ellipse" and len(nums) >= 4:
-        cx, cy = _parse_xy(nums[0], nums[1])
+        cx, cy = _overlay_xy(nums[0], nums[1], opts)
         rx = max(2, min(2000, int(round(float(nums[2].strip("()[]"))))))
         ry = max(2, min(2000, int(round(float(nums[3].strip("()[]"))))))
         angle = float(nums[4].strip("()[]")) if len(nums) >= 5 else 0.0
@@ -184,7 +201,12 @@ def _sample_overlay_shape(verb: str, body: str, line: str) -> ActionCommand | No
 
 def _parse_overlay(verb: str, body: str, line: str) -> ActionCommand | None:
     if verb == "clear":
-        return ActionCommand(verb=verb, args={}, raw=line) if not body else None
+        if not body:
+            return ActionCommand(verb=verb, args={}, raw=line)
+        match = re.fullmatch(r"display=(\d{1,3})", body)
+        if match and int(match[1]) <= 127:
+            return ActionCommand(verb=verb, args={"display": int(match[1])}, raw=line)
+        return None
 
     # Peel options from the right. Stop at the closing quote so even literal
     # "ttl=500" inside a subtitle survives, along with spaces and contractions.
@@ -207,11 +229,11 @@ def _parse_overlay(verb: str, body: str, line: str) -> ActionCommand | None:
             nums.append(t)
         if len(nums) < 4 or len(nums) % 2:
             return None
-        args["points"] = [list(_parse_xy(x, y)) for x, y in zip(nums[::2], nums[1::2])]
+        args["points"] = [list(_overlay_xy(x, y, args)) for x, y in zip(nums[::2], nums[1::2])]
     else:
         if verb == "label":
             x, y, body = re.split(r"[\s,;，]+", body, maxsplit=2)
-            args["x"], args["y"] = _parse_xy(x, y)
+            args["x"], args["y"] = _overlay_xy(x, y, args)
             args.setdefault("bg", True)
         text = _unquote(body)
         if not text.strip():
@@ -539,7 +561,8 @@ def _resolve_instant_target(target: str | None) -> str:
 
 def match_instant_clear(text: str) -> ActionCommand | None:
     """Match only a standalone request to clear the overlay, never a general erase request."""
-    if _INSTANT_CLEAR_RE.fullmatch(text.strip()):
+    if (_INSTANT_CLEAR_RE.fullmatch(text.strip())
+            or re.fullmatch(r"xóa (?:hết )?(?:chú thích|nét vẽ) trên màn hình(?: chính)?[.!]?", text.strip(), re.I)):
         return ActionCommand(verb="clear", args={}, raw="clear")
     return None
 
