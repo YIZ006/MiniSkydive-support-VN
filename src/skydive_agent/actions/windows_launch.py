@@ -120,7 +120,9 @@ def match_windows_launch(text: str) -> ActionCommand | None:
             name = _SYNONYMS.get(target, name)
     # The kind is attached here only for a direct user intent, never parsed
     # from a model-generated action. Do not put search results in model memory.
-    return ActionCommand(verb="open_app", args={"text": name, "lookup": kind, "select_only": select_only},
+    deep_search = bool(re.search(r"\b(?:tim|find)\b", start.group()))
+    return ActionCommand(verb="open_app", args={"text": name, "lookup": kind, "select_only": select_only,
+                                                "deep_search": deep_search},
                          raw="open_app " + json.dumps(name, ensure_ascii=False))
 
 

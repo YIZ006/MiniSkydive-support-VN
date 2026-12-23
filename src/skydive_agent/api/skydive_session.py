@@ -372,9 +372,9 @@ class _SkydiveWireExecutor:
         if verb == "open_app":
             app_name = str(cmd.args.get("text", "")).strip()
             print(f"[APP] open_app {app_name}", flush=True)
-            if cmd.args.get("lookup"):
+            if cmd.args.get("deep_search"):
                 await self._session.set_label("Working", detail="Search")
-            else:
+            elif not cmd.args.get("lookup"):
                 await self._session.emit("say", text=f"Opening {app_name}")
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)

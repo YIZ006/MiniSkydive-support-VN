@@ -1211,7 +1211,8 @@ class WindowsExecutor:
                 if cmd.args.get("lookup"):
                     from .windows_search import open_named
                     await open_named(cmd.args["text"], cmd.args["lookup"], WINDOWS_APP_ALIASES,
-                                     getattr(self, "local_picker", None), cmd.args.get("select_only", False))
+                                     getattr(self, "local_picker", None), cmd.args.get("select_only", False),
+                                     deep_search=cmd.args.get("deep_search", False))
                 else:
                     await self._open_app(str(cmd.args.get("text", "")))
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
