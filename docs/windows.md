@@ -1,11 +1,11 @@
 # MiniSkydive for Windows 10/11 (x64)
 
-## Cài MiniSkydive VN 1.0.1
+## Cài MiniSkydive VN 1.1.0
 
-1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.0.1/MiniSkydive-VN-1.0.1-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.0.1/MiniSkydive-VN-1.0.1-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.0.1-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
+1. Tải [bộ cài MSI x64](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.1.0/MiniSkydive-VN-1.1.0-x64.msi) và [tệp SHA-256](https://github.com/YIZ006/MiniSkydive-support-VN/releases/download/v1.1.0/MiniSkydive-VN-1.1.0-x64.msi.sha256). Bộ cài chưa ký số. Có thể so sánh kết quả `Get-FileHash .\MiniSkydive-VN-1.1.0-x64.msi -Algorithm SHA256` trong PowerShell với mã ở tệp đi kèm.
 2. Đóng phiên MiniSkydive cũ sau khi lưu công việc. Chạy MSI và mở **MiniSkydive VN** trong Start. Python và dịch vụ nội bộ đã đi kèm. Máy cần có mạng để gọi AI.
 3. Nhập ít nhất một khóa AI rồi chọn **Lưu và mở**. Khi gặp giới hạn HTTP 429, ứng dụng thử theo thứ tự Agnes AI → Gemini → xKiro và bỏ qua dịch vụ thiếu khóa. Cửa sổ chỉ kiểm tra định dạng. Dịch vụ xác thực khi nhận yêu cầu.
-4. Mic mặc định tắt. Thêm khóa **Deepgram** để nói tiếng Việt với Nova-3. Có thể gõ ngay khi chưa có khóa Deepgram. Nhấp phải thanh nổi và chọn **Khóa AI…** để thay đổi khóa.
+4. Mic mặc định tắt. Thêm khóa **Deepgram** để nói tiếng Việt với Nova-3. Có thể gõ ngay khi chưa có khóa Deepgram. Nhấp phải thanh nổi và chọn **Cài đặt** → **Khóa AI** hoặc **Giọng nói** để thay đổi khóa. Để trống các ô khóa để giữ nguyên.
 5. Gõ lệnh rồi nhấn Enter. Nút vuông dừng tác vụ. “Mở YouTube” mở trang web. “Mở YouTube xem piano” chuyển cả yêu cầu cho AI. Dùng “Mở app YouTube” nếu muốn tìm ứng dụng đã cài.
 
 Khi bạn giao việc, AI có thể nhận ảnh màn hình, nội dung lệnh và điều khiển máy. Khi bật mic, âm thanh được gửi đến Deepgram. Đóng hoặc che nội dung riêng tư trước khi dùng. Bản cài tắt tính năng chạy lệnh shell của trình lập kế hoạch theo mặc định.
@@ -14,7 +14,7 @@ Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydi
 
 ## Khi khởi động gặp lỗi kết nối
 
-Bản 1.0.1 đợi dịch vụ trên máy trả về cấu hình trong tối đa 60 giây trước khi mở thanh nổi. Nếu dịch vụ thoát sớm, hãy ghi lại mã lỗi. Với bản MSI, mở **MiniSkydive VN** từ Start. Với mã nguồn, chạy lại **windows\install_windows.bat** nếu thiếu thư viện, rồi mở **windows\start_windows.bat**. Nếu đã đặt **PORT_BRAIN**, kiểm tra dịch vụ đang dùng cổng đó. Không cần gửi khóa API khi báo lỗi.
+Bản 1.1.0 đợi dịch vụ trên máy trả về cấu hình trong tối đa 60 giây trước khi mở thanh nổi. Nếu dịch vụ thoát sớm, hãy ghi lại mã lỗi. Với bản MSI, mở **MiniSkydive VN** từ Start. Với mã nguồn, chạy lại **windows\install_windows.bat** nếu thiếu thư viện, rồi mở **windows\start_windows.bat**. Nếu đã đặt **PORT_BRAIN**, kiểm tra dịch vụ đang dùng cổng đó. Không cần gửi khóa API khi báo lỗi.
 
 ## Screen annotations on Windows
 
@@ -22,13 +22,25 @@ Right-click the companion and open **Chú thích**, then select a display. The t
 
 Marks are kept in memory until cleared or the application exits. Captions and the AI pointer still expire. The primary screen is the camera input. AI ink uses the existing screenshot mapping by default. For a specific display, append a zero-based display index. For example, **label 500 500 "Review" color=white size=20 display=1** uses the second screen. **pen -400 300 -200 310 width=5 space=desktop** uses raw desktop pixels. Sizes and widths use device-independent units. **clear** targets the primary display and **clear display=1** clears only the second.
 
+## Tăng tốc xử lý ảnh bằng Rust trên Windows x64
+
+Đóng phiên Mini đang dùng DLL cũ trước khi biên dịch. Từ thư mục dự án, dùng Rust stable cho x86_64-pc-windows-msvc và chạy `windows\build_native.bat`. Lệnh chạy ngoại tuyến với rust-lld. Sau đó chạy `windows\start_windows.bat` như bình thường. Khi có DLL, `build_exe.bat` tự đưa thư viện vào bản đóng gói.
+
+Mini kiểm tra phiên bản DLL, SSE4.1 và kết quả thu nhỏ một ảnh mẫu so với Pillow. Mini dùng Pillow nếu kiểm tra thất bại, tỉ lệ thu nhỏ vượt 4 lần hoặc ảnh dọc cần thu chiều cao trước để giữ đúng màu. Muốn tắt tăng tốc cho phiên hiện tại, mở CMD và chạy `set MINISKYDIVE_NATIVE=0` trước khi chạy file BAT. Xóa biến bằng `set MINISKYDIVE_NATIVE=` để bật lại trong lần mở kế tiếp.
+
+Khi bật Live, Mini giữ tối đa một ảnh gốc gần nhất trong bộ nhớ đệm của luồng chụp. Chỉ dùng lại JPEG nếu từng byte ảnh, kích thước và thông số nén đều giống nhau. Khi tạm dừng Live, Mini bỏ bộ đệm này. Yêu cầu chụp mới luôn đọc màn hình lại.
+
+Chạy `.venv\Scripts\python.exe windows\benchmark_native.py --samples 40 --edge 1600 --quality 75` để đo xen kẽ hai chế độ. Ảnh chỉ nằm trong RAM. Dòng “Unchanged live” đo xử lý sau khi đã có ảnh gốc. Dòng “Fresh desktop” bao gồm cả chụp màn hình. Phép đo không gọi API AI. Dùng `.venv\Scripts\python.exe -m pytest tests/test_native_image.py` để kiểm tra dữ liệu ảnh, chuyển về Python và xử lý đồng thời.
+
 ## Build the Windows installer
 
 From a checkout with the Windows dependencies, Silero VAD and PyInstaller installed, use 64-bit Python 3.12 and run `windows\build_exe.bat` followed by `.venv\Scripts\python.exe windows\build_msi.py dist`. The installer builder uses Python 3.12's msilib. The default output directory is `dist`. Credentials, source configuration and optional SenseVoice weights stay outside the bundle.
 
 ## Floating controls and follow-ups
 
-The source Windows client uses a fixed right-hand anchor, an animated translucent surface and a native text editor. Click the status to type, or right-click for Collapse, Expand, Settings and microphone controls. Drag horizontally along the top edge. Pulling down gives a little resistance and springs back on release. The blue flower sits above the voice status. Typing widens the field, then wraps up to five visible lines. Shift+Enter adds a line break. The right control stays inside the primary screen with room for the full input. Replies appear in order, with the latest seven lines visible.
+Nhấn **Ctrl+,** khi thanh đang nhận phím để mở **Cài đặt**. Trong **Giao diện**, nhập cạnh dài và chất lượng JPEG rồi chọn **Lưu và áp dụng**. Trên màn hình 1920 × 1080, cạnh dài 1600 cho ảnh 1600 × 900. Nút **Theo màn hình** áp dụng ngay cạnh dài của màn hình chính (giới hạn 640–3840 px) và JPEG 75. Mini giữ tỉ lệ ảnh và không phóng to ảnh nhỏ. Nút này chỉ lưu hai thông số ảnh, giữ nguyên các thay đổi đang soạn ở mục khác và không chỉnh độ phân giải Windows.
+
+The source Windows client uses a fixed right-hand anchor, an animated translucent surface and a native text editor. Click the status to type, or right-click for **Thu gọn**, **Mở rộng**, **Cài đặt** and microphone controls. Drag horizontally along the top edge. Pulling down gives a little resistance and springs back on release. The blue flower sits above the voice status. Typing widens the field, then wraps up to five visible lines. Shift+Enter adds a line break. The right control stays inside the primary screen with room for the full input. Replies appear in order, with the latest seven lines visible.
 
 While using the Windows HTTP session, add a detail by voice or text, for example “Thêm cột ngày tháng”. Confirmed additions update the active goal and preserve the actions already executed. “Việc mới, mở Notepad” queues another task. “Đổi hướng, mở Calculator” cancels the previous work and backlog. “Dừng lại”, Stop and Esc cancel the current task and clear queued work. Muting the microphone by itself keeps the current task running. The configured AI receives a short text context with the current goal, recent action names, plan, corrections and new utterance. The companion pauses dispatch during this decision. If the model times out or gives an unclear answer, it asks for clarification. You can explicitly prefix a request with “Bổ sung:”, “Việc mới:” or “Đổi hướng:”. Stop and “Dừng lại” work without a model call. One-step local launches and game actions finish separately from new requests. A stop cannot reverse an action already delivered to Windows.
 
@@ -57,9 +69,9 @@ The batch launcher uses port 8790 when available. If another session is using it
 
 ### HTTP model priority on Windows
 
-With the Gemini OpenAI-compatible endpoint configured in Settings, `start_windows.bat` tries Agnes AI first, then Gemini, then xKiro when a request is rate limited. Each service may receive the task, conversation context and screenshots. MiniSkydive sends up to the three newest images to xKiro using `qwen/qwen3.8-omni-flash:free` by default. Voice transcription keeps the configured ASR provider.
+With the Gemini OpenAI-compatible endpoint configured in **Cài đặt → Nâng cao**, `start_windows.bat` tries Agnes AI first, then Gemini, then xKiro when a request is rate limited. Each service may receive the task, conversation context and screenshots. MiniSkydive sends up to the three newest images to xKiro using `qwen/qwen3.8-omni-flash:free` by default. Voice transcription keeps the configured ASR provider.
 
-Right-click the floating bar and choose **Khóa AI…** to enter or replace the Agnes or xKiro key. The dialog does not display existing secrets. Keys are protected with Windows DPAPI for the current user and stored under `%LOCALAPPDATA%\MiniSkydive`. If a saved key is absent, the backend checks `AGNES_API_KEY` or `XKIRO_API_KEY`. Keep the Gemini key and model in their original Settings or `.env.local` fields. The optional model overrides are `SKYDIVE_AGNES_MODEL` and `SKYDIVE_XKIRO_MODEL`.
+Right-click the floating bar and choose **Cài đặt → Khóa AI** to enter or replace the Agnes or xKiro key. The dialog does not display existing secrets. Keys are protected with Windows DPAPI for the current user and stored under `%LOCALAPPDATA%\MiniSkydive`. If a saved key is absent, the backend checks `AGNES_API_KEY` or `XKIRO_API_KEY`. Keep the Gemini key and model in **Cài đặt → Khóa AI** and **Nâng cao**, or `.env.local` fields. The optional model overrides are `SKYDIVE_AGNES_MODEL` and `SKYDIVE_XKIRO_MODEL`.
 
 Missing keys are skipped. A 429 pauses that provider for the Retry-After interval, or 60 seconds by default. Each new request starts at the first available provider. A partially streamed command is never replayed. Other errors such as an invalid key are reported directly. To use only the original HTTP configuration, set `MINISKYDIVE_AUTO_ROUTE=0` before launch. Custom endpoints, Realtime and the separate Agnes trial retain their own behavior.
 

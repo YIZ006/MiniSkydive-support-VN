@@ -8,13 +8,13 @@
 
 Chạy bộ cài MSI, sau đó mở **MiniSkydive VN** từ Start. Bản cài đã gồm Python và dịch vụ chạy trên máy. Nhập ít nhất một khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ tiếng Việt. Nhập thêm khóa **Deepgram** để dùng mic. Các dịch vụ AI cần kết nối mạng và có thể tính phí theo tài khoản.
 
-Xem [hướng dẫn và cách kiểm tra SHA-256](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy. Các bước cài từ mã nguồn nằm bên dưới.
+Bản MSI v1.1.0 tích hợp Rust để thu nhỏ ảnh màn hình trên Windows x64. Mini tự dùng Pillow khi máy không hỗ trợ. Người dùng bản MSI không cần cài Rust. Xem [hướng dẫn cài đặt, kiểm tra SHA-256 và đo hiệu năng](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy.
 
 ---
 
 ## What Changed vs. Upstream (`MiG-NJU/MiniSkydive`)
 
-- **Vietnamese Voice Recognition (`DeepgramASR`)**: Native Deepgram REST adapter (`nova-3`, `language=vi`, `Authorization: Token`) in [`asr.py`](src/skydive_agent/audio/asr.py), `SKYDIVE_ASR_LANGUAGE` support in [`config.py`](src/skydive_agent/config.py), `/v1/config` support in [`server.py`](src/skydive_agent/api/server.py), and **`Deepgram (VI)`** mode in Windows Settings.
+- **Vietnamese Voice Recognition (`DeepgramASR`)**: Native Deepgram REST adapter (`nova-3`, `language=vi`, `Authorization: Token`) in [`asr.py`](src/skydive_agent/audio/asr.py), `SKYDIVE_ASR_LANGUAGE` support in [`config.py`](src/skydive_agent/config.py), `/v1/config` support in [`server.py`](src/skydive_agent/api/server.py), and **Deepgram (tiếng Việt)** mode in Windows Settings.
 - **Upgraded Windows Floating Companion**: Translucent anchored companion bar (`windows_companion.py`, `windows_surface.py`, `windows_picker.py`) with Vietnamese/English follow-up, queue, redirect, and stop intent routing (`task_intake.py`).
 - **Local Windows App, Web & File Launcher**: Fast local resolver for opening apps, Start Menu shortcuts, websites, folders, and files (`windows_launch.py`, `windows_search.py`), e.g. *"Mở app ..."*, *"Mở web ..."*, *"Mở file ..."*, *"Tìm file ..."*.
 - **Persistent Multi-Monitor Screen Annotations (`Chú thích`)**: Right-click the companion → **Chú thích** (`annotations.py`, `windows_annotations.py`) to draw, highlight, label, move/resize, and erase across displays.
@@ -30,7 +30,7 @@ Xem [hướng dẫn và cách kiểm tra SHA-256](docs/windows.md). Chỉ nhập
 | :--- | :--- | :--- | :--- |
 | **Vision LLM** (Screen understanding & actions) | **Yes** | [**Google AI Studio API Key**](https://aistudio.google.com/apikey) *(or [OpenAI API Keys](https://platform.openai.com/api-keys))* | `HTTP VLM` · `https://generativelanguage.googleapis.com/v1beta/openai` · `gemini-4-hydrogen` |
 | **Vietnamese Voice (STT)** | **Only for Vietnamese speech** *(skip if typing or using EN/ZH/JA/KO offline)* | [**Deepgram Console**](https://console.deepgram.com/) *(free starter credit)* | `SKYDIVE_ASR_MODE="deepgram"` · `nova-3` · `vi` |
-| **Failover Keys (`Agnes` / `xKiro`)** | **Optional** *(skip unless handling Gemini 429 limits)* | Companion menu → **Khóa AI…** | Encrypted locally via Windows DPAPI |
+| **Failover Keys (`Agnes` / `xKiro`)** | **Optional** *(skip unless handling Gemini 429 limits)* | Companion menu → **Cài đặt → Khóa AI** | Encrypted locally via Windows DPAPI |
 
 ---
 

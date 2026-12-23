@@ -18,9 +18,33 @@ app/build/
 runs/
 *.log
 .env
-.env.local
+.env.*
+!.env.example
+*.dpapi
+*.pfx
+*.key
+*.pem
+/settings.json
+/config.local.toml
+/windows/settings.json
+*.msi
+*.msi.sha256
+*.spec
+*.bak
+*.tmp
+Thumbs.db
+Desktop.ini
+
+# Unused upstream promotional media, kept out of source releases
+/assets/banner.png
+/assets/demo.gif
+/assets/wechat-assistant.png
+/assets/wechat-group.jpg
 
 # Release archives & Android binary build caches
+/build/
+/native/target/
+/src/skydive_agent/miniskydive_native.dll
 dist/
 *.zip
 *.dmg
@@ -33,6 +57,5 @@ android/app/libs/*.aar
 android/app/src/main/assets/models/
 android/keystore/
 
-# Local downloaded ASR/VAD weights & Windows DPAPI key files
+# Local downloaded ASR/VAD weights
 models/
-*.dpapi

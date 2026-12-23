@@ -28,7 +28,9 @@ if not exist ".venv\Lib\site-packages\silero_vad\data\silero_vad.onnx" (
     exit /b 1
 )
 set VAD_ARG=--add-data="%CD%\.venv\Lib\site-packages\silero_vad\data\silero_vad.onnx;models"
-"%PY%" -m PyInstaller --noconfirm --noconsole --onefile --name MiniSkydive %ICON_ARG% %VAD_ARG% ^
+set "NATIVE_ARG="
+if exist "src\skydive_agent\miniskydive_native.dll" set NATIVE_ARG=--add-binary="%CD%\src\skydive_agent\miniskydive_native.dll;skydive_agent"
+"%PY%" -m PyInstaller --noconfirm --noconsole --onefile --name MiniSkydive %ICON_ARG% %VAD_ARG% %NATIVE_ARG% ^
  --paths "%CD%\src" --collect-submodules uvicorn --collect-submodules websockets --collect-binaries sherpa_onnx ^
  --hidden-import _cffi_backend --exclude-module pytest --exclude-module torch --exclude-module matplotlib ^
  --distpath "%MINISKYDIVE_DIST_DIR%" --workpath "%MINISKYDIVE_BUILD_DIR%\obj" --specpath "%MINISKYDIVE_BUILD_DIR%" ^

@@ -41,6 +41,7 @@ from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .prompts import build_system_prompt
 from .reflector import PostActionReflector
+from .windows_turn import WindowsTurn
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
 _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
@@ -957,6 +958,8 @@ class SkyDiveRuntime:
         # Capture/prepare initial screenshot for this turn
         pull_initial = self.initial_frame_pull and not (instant_cmd or proactive_watch or early_partial)
         screen_arrow = not (instant_cmd or proactive_watch or early_partial) and self._resolved_target() == "windows" and _screen_arrow_request(goal)
+        windows_turn = (WindowsTurn(goal) if not (instant_cmd or proactive_watch or early_partial)
+                        and self._resolved_target() == "windows" else None)
         if instant_cmd or pull_initial:
             initial_frame = None
         elif proactive_watch and watch_frame is not None:
@@ -1037,6 +1040,8 @@ class SkyDiveRuntime:
                 if self._details:
                     goal += "\nConfirmed user additions (in order):\n- " + "\n- ".join(self._details)
                     self._current_goal = goal
+                    if windows_turn:
+                        windows_turn = WindowsTurn(goal)
                     self._details.clear()
                     previous_plan, active_plan = active_plan, ""
                     from_reflect = False
@@ -1244,6 +1249,10 @@ class SkyDiveRuntime:
                         "Use the requested color, put the tip close to the target without covering the text, "
                         "and emit all lines before done. If missing, say what to show once and end."
                     )
+                if windows_turn:
+                    fast_user_text += windows_turn.prompt()
+                    windows_turn.checked = False
+                    windows_turn.changed = False
                 latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
                 if latest_attached is not None:
                     self._last_visual_seq_seen = latest_attached.seq
@@ -1283,13 +1292,30 @@ class SkyDiveRuntime:
                 cmd_queue: asyncio.Queue[ActionCommand | None] = asyncio.Queue()
 
                 async def executor_worker() -> None:
+                    observe = False
                     while True:
                         cmd = await cmd_queue.get()
                         if cmd is None:
                             return
                         await self._resume_event.wait()
-                        if self._cancel_event.is_set() or self._details:
+                        if self._cancel_event.is_set() or self._details or observe:
                             continue
+                        if windows_turn:
+                            cmd = windows_turn.route(cmd)
+                            # Navigation may finish while the model is still streaming.
+                            # Drop a stale click (and all following commands in this burst).
+                            if (windows_turn.web and windows_turn.submitted and pull_initial
+                                    and latest_attached and not windows_turn.checked
+                                    and cmd.verb not in ("wait", "noop", "escalate")):
+                                windows_turn.checked = True
+                                current = await self._fresh_frame_provider(self._frame_seq + 1)
+                                if self._cancel_event.is_set() or self._details:
+                                    continue
+                                if current is None or self._visual_diff_ratio(
+                                        latest_attached.jpeg_bytes, current.jpeg_bytes) > .015:
+                                    windows_turn.changed = True
+                                    observe = True
+                                    cmd = ActionCommand("wait", {"ms": 100}, "wait 100")
                         if screen_arrow and cmd.verb not in ("pen", "marker", "label", "say", "done"):
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
@@ -1341,6 +1367,9 @@ class SkyDiveRuntime:
                             res = await self.executor.execute(cmd, self._latest_frame)
                         step_results.append(res)
                         await self._emit("action.result", step=step, **res.to_dict())
+                        if windows_turn and (windows_turn.boundary(cmd) or
+                                             (windows_turn.saving and not res.ok)):
+                            observe = True
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
 
@@ -1397,6 +1426,8 @@ class SkyDiveRuntime:
                 self.memory.record_usage(fast_usage)
                 await self._resume_event.wait()
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
+                if windows_turn and (windows_turn.web or windows_turn.saving) and step_results:
+                    raw_action_text = "\n".join(r.command.raw for r in step_results)
                 if self._details:
                     raw_action_text = "\n".join(r.command.raw for r in step_results) or "noop"
                     raw_action_text += "\n# updated by user; pending actions discarded"
@@ -1488,8 +1519,17 @@ class SkyDiveRuntime:
 
                 post_frame: ScreenFrame | None = None
                 post_frame_fresh = True
-                if had_gui_action and not (is_pure_wait and self._live_stream_frames):
-                    if is_pure_wait:
+                if windows_turn and windows_turn.web and windows_turn.submitted and not is_pure_wait and had_gui_action:
+                    await asyncio.sleep(.55)
+                if had_gui_action and pull_initial and windows_turn and (windows_turn.web or windows_turn.saving):
+                    # The Windows client acknowledges a unique capture request. Two captures
+                    # can share a Windows clock tick. Never substitute the startup cache.
+                    fresh = await self._fresh_frame_provider(self._frame_seq + 1)
+                    if fresh is None:
+                        raise RuntimeError("Chưa lấy được ảnh mới để kiểm tra kết quả. Đã dừng thao tác.")
+                    post_frame = self._store_captured_frame(fresh, f"after_step_{step}")
+                elif had_gui_action and (pull_initial or not (is_pure_wait and self._live_stream_frames)):
+                    if is_pure_wait and not pull_initial:
                         post_frame = self._capture_if_enabled(f"after_step_{step}")
                     else:
                         post_frame, post_frame_fresh = await self._capture_post_action_frame(
@@ -1536,6 +1576,8 @@ class SkyDiveRuntime:
                                       "actions": [r.to_dict() for r in step_results], "reflection": None})
                     continue
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
+                if windows_turn and windows_turn.saving and any(not r.ok for r in step_results):
+                    raise RuntimeError(next(r.error for r in step_results if not r.ok) or "Chưa lưu được tệp.")
                 if screen_arrow and not had_overlay:
                     if not any(r.command.verb == "say" for r in step_results):
                         await self.executor.execute(parse_action_line(
@@ -1678,6 +1720,13 @@ class SkyDiveRuntime:
                     drained_pre_reflect = self._drain_live_frames(label=f"pre_reflect_{step}")
                     if drained_pre_reflect:
                         post_frame = drained_pre_reflect[-1]
+                if windows_turn and (windows_turn.web or windows_turn.saving):
+                    if post_frame is None and pull_initial:
+                        fresh = await self._fresh_frame_provider(self._frame_seq + 1)
+                        if fresh is None:
+                            raise RuntimeError("Chưa lấy được ảnh để xác nhận kết quả.")
+                        post_frame = self._store_captured_frame(fresh, f"verify_step_{step}")
+                    post_action_stale_note += windows_turn.prompt()
 
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()

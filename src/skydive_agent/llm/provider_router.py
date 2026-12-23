@@ -113,7 +113,7 @@ class ProviderRouter:
     def _unavailable(self) -> RuntimeError:
         waits = [self.limits.wait(n) for n in ORDER if self._key(n)]
         if not waits:
-            return RuntimeError("Chưa có khóa AI. Mở menu Khóa AI trên thanh nổi.")
+            return RuntimeError("Chưa có khóa AI. Mở Cài đặt → Khóa AI trên thanh nổi.")
         missing = " Chưa có khóa xKiro." if not self._key("xKiro") else ""
         return RuntimeError(f"HTTP 429. Các dịch vụ AI đang giới hạn. Thử lại sau {max(1, min(waits))} giây.{missing}")
 
@@ -169,4 +169,3 @@ class ProviderRouter:
 
     async def aclose(self) -> None:
         await self.base.aclose()
-

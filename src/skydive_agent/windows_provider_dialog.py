@@ -1,83 +1,383 @@
-"""Local credential editor for the Windows provider chain."""
+"""Unified Windows settings. The UI only sees key presence, never stored credentials."""
+from __future__ import annotations
+
+import queue
+import sys
+import threading
+import webbrowser
+
+from .actions.windows_executor import get_windows_primary_bounds, is_windows_admin_or_high_integrity
 from .llm.provider_keys import save_key
+from .llm.provider_router import GEMINI
+from .windows_setup import DEFAULT_MODEL, load_profile, save_profile, settings, update_settings, updated
+
+CAPTURE = ("capture_max_edge", "capture_jpeg_quality")
+MODES = {
+    "deepseek": ("HTTP VLM", GEMINI, DEFAULT_MODEL),
+    "openai_realtime": ("OpenAI Realtime", "wss://api.openai.com/v1/realtime", "gpt-4o-realtime-preview"),
+    "gemini_live": ("Gemini Live", "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent", "gemini-2.0-flash-live-001"),
+}
 
 
-def show_provider_dialog(client):
-    tk, sp = client.tk, client._sp
-    route = client.ai_route or {}
-    win = tk.Toplevel(client.root)
-    win.title("MiniSkydive • Khóa AI")
-    win.attributes("-topmost", True)
-    win.resizable(False, False)
-    bg, fg, muted = "#16191e", "#f6f8fa", "#b2bfcc"
+def screen_preset(width, height):
+    """Match the current primary display in physical pixels, within the API limit."""
+    if min(width, height) <= 0:
+        raise ValueError("Không đọc được kích thước màn hình chính.")
+    return {CAPTURE[0]: max(640, min(3840, max(width, height))), CAPTURE[1]: 75}
+
+
+def capture_values(edge, quality):
+    try:
+        edge, quality = int(edge), int(quality)
+    except (ValueError, TypeError):
+        raise ValueError("Nhập số nguyên cho cạnh dài và chất lượng JPEG.") from None
+    if not 640 <= edge <= 3840 or not 30 <= quality <= 95:
+        raise ValueError("Cạnh dài từ 640 đến 3840 px. JPEG từ 30 đến 95.")
+    return dict(zip(CAPTURE, (edge, quality)))
+
+
+def output_size(width, height, edge):
+    factor = min(1, edge / max(width, height))
+    return max(2, round(width * factor)), max(2, round(height * factor))
+
+
+def persist_changes(changes, keys, remove, standalone, save):
+    """Build a partial runtime update. Never send a stored key to a different service."""
+    rec = dict(changes)
+    if standalone:
+        profile = load_profile()
+        if keys or remove:
+            profile = updated(profile, keys, remove)
+        profile = update_settings(profile, rec)
+        merged = settings(profile)
+        if "url" in rec or "Gemini" in keys or "Gemini" in remove:
+            rec["token"] = merged.get("token", "")
+        if "asr_mode" in rec or "Deepgram" in keys or "Deepgram" in remove:
+            rec["asr_api_key"] = merged.get("asr_api_key", "")
+        save_profile(profile)
+    else:
+        extra = {k: v for k, v in keys.items() if k in ("Agnes", "xKiro")}
+        if extra:
+            updated({}, extra)  # validate all before writing any
+        if "Gemini" in keys:
+            rec["token"] = keys["Gemini"]
+        if "Deepgram" in keys:
+            rec["asr_api_key"] = keys["Deepgram"]
+        for provider, value in extra.items():
+            save_key(provider, value)
+        if rec:
+            save(rec)
+    payload = {k: rec[k] for k in ("dialect", "url", "model", "token", "virtual_cursor") if k in rec}
+    for prefix in ("capture", "asr"):
+        section = {k[len(prefix)+1:]: v for k, v in rec.items() if k.startswith(prefix + "_")}
+        if section:
+            payload[prefix] = section
+    return payload
+
+
+def show_settings(client, win, config, device, online, standalone):
+    tk = client.tk
+    scale = min(client._sp(100) / 100, (client.screen_w-36)/636, (client.screen_h-86)/548)
+    def px(n):
+        return max(1, round(n * scale))
+
+    bg, panel, line = "#11151e", "#1a2130", "#313c50"
+    fg, dim, blue, green = "#f2f6ff", "#abb8cc", "#82ccff", "#78dfbc"
+    win.title("MiniSkydive · Cài đặt")
     win.configure(bg=bg)
-    pane = tk.Frame(win, bg=bg)
-    pane.pack(fill="both", expand=True, padx=sp(22), pady=sp(18))
+    if hasattr(win, "resizable"):
+        win.resizable(True, True)
 
-    def label(text, color=muted, size=13, bold=False, gap=0):
-        item = tk.Label(pane, text=text, font=("Segoe UI", -sp(size), "bold" if bold else "normal"),
-                        bg=bg, fg=color, anchor="w", justify="left", wraplength=sp(405))
-        item.pack(fill="x", pady=(sp(gap), sp(2)))
+    def frame(parent, color=bg, **kw):
+        return tk.Frame(parent, bg=color, bd=0, **kw)
+
+    def label(parent, text, size=13, color=dim, bold=False, **kw):
+        return tk.Label(parent, text=text, bg=bg, fg=color, anchor="w", justify="left",
+                        font=("Segoe UI", -px(size), "bold" if bold else "normal"), bd=0,
+                        highlightthickness=0, padx=0, pady=0, **kw)
+
+    def button(parent, title, fn, color=panel, ink=fg):
+        return tk.Button(parent, text=title, command=fn, relief="flat", bd=0, bg=color, fg=ink,
+                         cursor="hand2", activebackground="#304568", activeforeground="white",
+                         font=("Segoe UI Semibold", -px(13)), padx=px(14), pady=px(7))
+
+    def row(parent, gap=0):
+        item = frame(parent)
+        item.pack(fill="x", pady=(px(gap) if gap else 0, 0))
         return item
 
-    label("Agnes AI   →   Gemini   →   xKiro", fg, 19, True)
-    if route.get("enabled"):
-        label("Khi gặp giới hạn, MiniSkydive tự chuyển dịch vụ. Ảnh và yêu cầu có thể được gửi đến dịch vụ kế tiếp.", gap=5)
-    else:
-        label("Đang dùng cấu hình riêng. Chọn lại HTTP VLM với địa chỉ Gemini trong Settings để bật chuyển tự động.", "#ffd276", gap=5)
+    body = frame(win, padx=px(26), pady=px(20))
+    body.pack(fill="both", expand=True)
+    head = row(body)
+    label(head, "Cài đặt", 25, fg, True).pack(side="left")
+    label(head, "MiniSkydive   /   " + ("Đã kết nối" if online else "Ngoại tuyến"),
+          12, green if online else "#ffbe83").pack(side="right")
+    nav = row(body, 14)
+    frame(body, line, height=1).pack(fill="x", pady=(px(14), 0))
+    footer = frame(body)
+    footer.pack(side="bottom", fill="x")
+    frame(footer, line, height=1).pack(fill="x")
+    controls = row(footer, 14)
+    note = label(controls, "" if online else "Đang dùng cài đặt lưu trên máy.", 12, dim, wraplength=px(315))
+    note.pack(side="left")
+    page_area = frame(body)
+    page_area.pack(fill="both", expand=True, pady=px(15))
+    pages, tabs = {}, {}
+    fields = win.fields = {}
+    original = {}
+    removals = {}
+    route = config.get("ai_route") or {}
+    providers = {p["name"]: p for p in route.get("providers", [])}
+    llm, asr, capture = (config.get(k) or {} for k in ("llm", "asr", "capture"))
+    initial_url = llm.get("base_url") or config.get("url") or GEMINI
+    saved = set(config.get("saved_names", []))
 
-    fields = {}
-    for provider in route.get("providers", []):
-        name = provider["name"]
-        if name not in ("Agnes", "Gemini", "xKiro"):
-            continue
-        row = tk.Frame(pane, bg=bg)
-        row.pack(fill="x", pady=(sp(14), sp(4)))
-        tk.Label(row, bg=bg, fg=fg, text=name, font=("Segoe UI Semibold", -sp(14))).pack(side="left")
-        ready = provider["configured"]
-        seconds = provider["retry_in"]
-        state = f"Chờ {seconds} giây" if seconds else ("Đã có khóa" if ready else "Chưa có khóa")
-        tk.Label(row, bg=bg, fg="#7ee2b0" if ready and not seconds else "#ffd276",
-                 text=state, font=("Segoe UI", -sp(12))).pack(side="right")
-        if name == "Gemini":
-            label("Dùng khóa và mô hình trong Settings.")
-            continue
-        entry = tk.Entry(pane, show="•", font=("Segoe UI", -sp(14)), width=38,
-                         bg="#272d36", fg=fg, insertbackground=fg, relief="flat",
-                         highlightthickness=1, highlightbackground="#444d5c", highlightcolor="#75b8ff")
-        entry.pack(fill="x", ipady=sp(6))
-        fields[name] = entry
+    def show(name):
+        for key, page in pages.items():
+            page.pack_forget()
+            tabs[key].configure(bg="#24456b" if key == name else panel,
+                                fg="#d9eeff" if key == name else dim)
+        pages[name].pack(fill="both", expand=True)
+        win.current_page = name
 
-    status = label("Để trống để giữ nguyên. Windows mã hóa khóa mới trên máy này.", gap=14)
-    buttons = tk.Frame(pane, bg=bg)
-    buttons.pack(fill="x", pady=(sp(12), 0))
+    win.show_page = show
+    for key, name in (("ai", "Khóa AI"), ("voice", "Giọng nói"), ("ui", "Giao diện"), ("advanced", "Nâng cao")):
+        pages[key] = frame(page_area)
+        tabs[key] = button(nav, name, lambda k=key: show(k))
+        tabs[key].pack(side="left", expand=True, fill="x", padx=px(2))
+    ai, voice, ui, advanced = pages.values()
 
-    def save():
+    def field(parent, key, value="", secret=False):
+        original[key] = str(value)
+        entry = fields[key] = tk.Entry(
+            parent, name=key.lower(), width=12, font=("Segoe UI", -px(14)),
+            bg=panel, fg=fg, insertbackground=blue, show="•" if secret else "",
+            relief="flat", bd=0, highlightthickness=1, highlightbackground=line, highlightcolor=blue)
+        if value != "":
+            entry.insert(0, str(value))
+        entry.pack(fill="x", expand=True, ipady=px(6))
+        return entry
+
+    def replace(k, value):
+        fields[k].delete(0, "end")
+        fields[k].insert(0, str(value))
+
+    def choices(parent, key, current, options, callback=None):
+        original[key] = current
+        var = fields[key] = tk.StringVar(value=current)
+        strip = row(parent, 6)
+        for value, text in options:
+            tk.Radiobutton(strip, text=text, variable=var, value=value, bg=bg, fg=fg,
+                           activebackground=bg, activeforeground=blue, selectcolor="#254669",
+                           highlightthickness=0, bd=0, command=callback, cursor="hand2",
+                           font=("Segoe UI", -px(13))).pack(side="left", padx=(0, px(16)))
+        return var
+
+    def secret(parent, key, text, present, retry=0):
+        top = row(parent, 12)
+        title = label(top, text, 13, fg, True)
+        title.pack(side="left")
+        if standalone and key in saved:
+            var = removals[key] = tk.BooleanVar(master=win)
+            tk.Checkbutton(top, text="Xóa khóa", variable=var, selectcolor=panel,
+                           bg=bg, fg=dim, activebackground=bg, activeforeground=fg,
+                           font=("Segoe UI", -px(12)), bd=0).pack(side="right")
+        state = f"Chờ {retry} giây" if retry else ("Đã có khóa" if present else "Chưa có khóa")
+        label(top, state, 12, green if present and not retry else dim).pack(side="right")
+        field(row(parent, 5), key, secret=True)
+        return title
+
+    def section(parent, title, hint=""):
+        label(parent, title, 17, fg, True).pack(anchor="w")
+        if hint:
+            label(parent, hint, 13, wraplength=px(566)).pack(anchor="w", pady=(px(5), 0))
+
+    section(ai, "Agnes AI   →   Gemini   →   xKiro" if route.get("enabled") else "Dịch vụ AI",
+            "Khi gặp giới hạn, Mini có thể gửi yêu cầu và ảnh cho dịch vụ tiếp theo. Để trống để giữ khóa cũ."
+            if route.get("enabled") else "Đang dùng cấu hình riêng. Xem kết nối trong Nâng cao. Để trống để giữ khóa cũ.")
+    titles = {}
+    for provider, title in (("Agnes", "Agnes AI"), ("Gemini", "Gemini"), ("xKiro", "xKiro")):
+        info = providers.get(provider, {})
+        has_key = info.get("configured") or provider in saved
+        if provider == "Gemini":
+            has_key = has_key or llm.get("has_api_key") or config.get("has_token")
+        titles[provider] = secret(ai, provider, title, has_key, info.get("retry_in", 0))
+
+    section(voice, "Nhận dạng giọng nói", "Deepgram Nova-3 nhận dạng tiếng Việt. Khi bật mic, âm thanh được gửi đến dịch vụ đã chọn.")
+    def update_speech():
+        speech_title.configure(text="Khóa Deepgram" if mode.get() == "deepgram" else "Khóa dịch vụ nhận dạng")
+    mode = choices(voice, "asr_mode", asr.get("mode") or "local",
+                   [("deepgram", "Deepgram (tiếng Việt)"), ("local", "Trên máy"), ("http", "API từ xa")], update_speech)
+    speech_title = secret(voice, "Deepgram", "Khóa Deepgram",
+                          asr.get("has_api_key") or config.get("asr_has_token") or "Deepgram" in saved)
+    update_speech()
+    label(voice, "Để trống nếu giữ nguyên khóa. Bạn vẫn có thể gõ lệnh khi tắt mic.", wraplength=px(554)).pack(anchor="w", pady=px(10))
+
+    section(ui, "Ảnh màn hình gửi cho AI", "Cạnh dài giới hạn kích thước ảnh. Ảnh lớn và rõ hơn có thể làm tăng thời gian tải.")
+    screen = row(ui, 14)
+    size_label = label(screen, "", 14, blue, True)
+    size_label.pack(side="left")
+    def screen_info(width, height):
+        size_label.configure(text=f"Màn hình chính  ·  {width} × {height} px")
+    screen_info(client.screen_w, client.screen_h)
+    cols = row(ui, 12)
+    for name, text, initial in (
+        (CAPTURE[0], "Cạnh dài (640–3840 px)", capture.get("max_edge", client.max_edge)),
+        (CAPTURE[1], "Chất lượng JPEG (30–95)", capture.get("jpeg_quality", client.jpeg_quality)),
+    ):
+        col = frame(cols)
+        col.pack(side="left", expand=True, fill="x", padx=px(3))
+        label(col, text).pack(anchor="w", pady=(0, px(5)))
+        field(col, name, initial)
+    preview = label(ui, "", 13, green)
+    preview.pack(anchor="w", pady=(px(10), px(5)))
+    def update_preview(*_):
         try:
-            for name, entry in fields.items():
-                value = entry.get().strip()
-                if value:
-                    save_key(name, value)
-                    entry.delete(0, "end")
+            edge = int(fields[CAPTURE[0]].get())
+        except ValueError:
+            edge = 0
+        if 640 <= edge <= 3840:
+            w, h = output_size(client.screen_w, client.screen_h, edge)
+            preview.configure(text=f"Ảnh gửi cho AI  ·  {w} × {h} px")
+        else:
+            preview.configure(text="Chọn cạnh dài từ 640 đến 3840 px.")
+    fields[CAPTURE[0]].bind("<KeyRelease>", update_preview)
+    update_preview()
+    label(ui, "Nút “Theo màn hình” áp dụng ngay kích thước màn hình chính (tối đa 3840 px) và JPEG 75.",
+          12, wraplength=px(555)).pack(anchor="w", pady=(0, px(10)))
+    label(ui, "Con trỏ ảo của Mini", 14, fg, True).pack(anchor="w", pady=(px(9), 0))
+    choices(ui, "virtual_cursor", "1" if client.virtual_cursor_enabled else "0", [("1", "Hiện"), ("0", "Ẩn")])
+
+    def protocol_changed():
+        current = fields["url"].get().strip().rstrip("/")
+        if current in {v[1] for v in MODES.values()} | {"", "http://127.0.0.1:8000/v1"}:
+            _, url, model = MODES[dialect.get()]
+            replace("url", url)
+            replace("model", original["model"] if url == initial_url.rstrip("/") else model)
+        update_title()
+
+    def update_title(*_):
+        gemini = fields["url"].get().strip().rstrip("/") == GEMINI
+        titles["Gemini"].configure(text="Gemini" if gemini else "Khóa dịch vụ AI tùy chỉnh")
+
+    section(advanced, "Kết nối AI")
+    dialect = choices(advanced, "dialect", llm.get("dialect") or "deepseek",
+                      [(k, v[0]) for k, v in MODES.items()], protocol_changed)
+    for key, name, value in (("url", "Địa chỉ API hoặc WebSocket", initial_url),
+                             ("model", "Tên mô hình", llm.get("model") or config.get("model") or "")):
+        label(advanced, name).pack(anchor="w", pady=(px(10), px(4)))
+        field(advanced, key, value)
+    fields["url"].bind("<KeyRelease>", update_title)
+    update_title()
+    target = "android" if device.get("configured_target") == "android" else "windows"
+    label(advanced, "Thiết bị điều khiển", 14, fg, True).pack(anchor="w", pady=(px(12), 0))
+    choices(advanced, "device_target", target, [("windows", "Máy tính Windows"), ("android", "Điện thoại Android (ADB)")])
+    actions = row(advanced, 15)
+    button(actions, "Mở bảng điều khiển web", lambda: webbrowser.open(client._http_base()+"/console")).pack(side="left")
+    def elevate():
+        if not client._restart_admin(win):
+            note.configure(text="Chưa cấp quyền quản trị.", fg="#ffd390")
+    if sys.platform == "win32" and not is_windows_admin_or_high_integrity():
+        button(actions, "Mở lại với quyền quản trị", elevate).pack(side="left", padx=px(8))
+
+    def collect():
+        values = {k: widget.get().strip() for k, widget in fields.items()}
+        changed = {k: v for k, v in values.items() if v != original[k]}
+        keys = {name: changed.pop(name) for name in (*titles, "Deepgram") if name in changed}
+        remove = {k for k, v in removals.items() if v.get()}
+        if remove.intersection(keys):
+            raise ValueError("Chọn xóa hoặc nhập khóa mới cho từng dịch vụ.")
+        for value in keys.values():
+            if not value.isascii() or not value.isprintable() or " " in value:
+                raise ValueError("Khóa API có khoảng trắng hoặc ký tự không hợp lệ.")
+        if "virtual_cursor" in changed:
+            changed["virtual_cursor"] = changed["virtual_cursor"] == "1"
+        for k, v in capture_values(*(values[k] for k in CAPTURE)).items():
+            if k in changed:
+                changed[k] = v
+        if "url" in changed and not values["url"].startswith(("https://", "http://", "wss://", "ws://")):
+            raise ValueError("Kiểm tra địa chỉ API trong Nâng cao.")
+        if "model" in changed and not values["model"]:
+            raise ValueError("Nhập tên mô hình trong Nâng cao.")
+        for service, field_name, selector, named in (
+            ("Gemini", "token", "url", values["url"].rstrip("/") == GEMINI),
+            ("Deepgram", "asr_api_key", "asr_mode", values["asr_mode"] == "deepgram"),
+        ):
+            if not named and service in keys:
+                changed[field_name] = keys.pop(service)
+            if selector in changed and not standalone and service not in keys and field_name not in changed:
+                if selector == "url" and not config.get("has_token"):
+                    changed[field_name] = ""
+                elif values[selector] != "local" and not (selector == "asr_mode" and original[selector] == "local"):
+                    raise ValueError("Đổi dịch vụ cần khóa tương ứng. Khóa cũ vẫn được giữ.")
+        return changed, keys, remove
+
+    def apply(auto=False):
+        try:
+            if auto:
+                _, _, width, height = get_windows_primary_bounds()
+                changed, keys, remove = screen_preset(width, height), {}, set()
+                screen_info(width, height)
+            else:
+                changed, keys, remove = collect()
         except ValueError as exc:
-            status.configure(text=str(exc), fg="#ffacac")
+            note.configure(text=str(exc), fg="#ffbda6")
             return
-        except OSError:
-            status.configure(text="Windows không lưu được khóa. Hãy kiểm tra quyền ghi.", fg="#ffacac")
+        if not (changed or keys or remove):
+            win.destroy()
             return
-        win.destroy()
-        client._sync_runtime_config_from_backend()
+        note.configure(text="Đang lưu…", fg=blue)
+        for btn in (save_button, auto_button, close_button):
+            btn.configure(state="disabled")
+        result = queue.SimpleQueue()
 
-    for text, command, color in (("Lưu khóa", save, "#2364bf"), ("Đóng", win.destroy, "#363c46")):
-        tk.Button(buttons, text=text, command=command, fg=fg, bg=color, activebackground="#455672",
-                  activeforeground=fg, font=("Segoe UI Semibold", -sp(13)), bd=0, padx=sp(14),
-                  pady=sp(6), cursor="hand2").pack(side="right", padx=(sp(8), 0))
+        def run():
+            try:
+                result.put(client._save_changes(changed, keys, remove))
+            except ValueError as exc:
+                result.put((False, str(exc) if not isinstance(exc, UnicodeError) else "Kiểm tra lại dữ liệu nhập."))
+            except Exception:
+                result.put((False, "Không thể lưu. Hãy kiểm tra hồ sơ Windows."))
+
+        def finish():
+            try:
+                ok, msg = result.get_nowait()
+            except queue.Empty:
+                win.after(30, finish)
+                return
+            for btn in (save_button, auto_button, close_button):
+                btn.configure(state="normal")
+            if not ok:
+                note.configure(text=msg, fg="#ffbda6")
+                return
+            if "virtual_cursor" in changed and not changed["virtual_cursor"]:
+                client._clear_virtual_cursor()
+            if not auto:
+                win.destroy()
+                return
+            for key in CAPTURE:
+                original[key] = str(changed[key])
+                replace(key, changed[key])
+            update_preview()
+            note.configure(text=f"Đã áp dụng {changed[CAPTURE[0]]} px  ·  JPEG 75", fg=green)
+
+        if hasattr(win, "tk"):
+            threading.Thread(target=run, daemon=True, name="save-settings").start()
+            win.after(30, finish)
+        else:
+            run()
+            finish()
+
+    auto_button = button(screen, "Theo màn hình", lambda: apply(True), "#203b54", "#ace1ff")
+    auto_button.pack(side="right")
+    save_button = button(controls, "Lưu và áp dụng", apply, "#2365c6")
+    save_button.pack(side="right")
+    close_button = button(controls, "Đóng", win.destroy)
+    close_button.pack(side="right", padx=px(9))
     win.bind("<Escape>", lambda _: win.destroy())
-    win.bind("<Return>", lambda _: save())
-    win.update_idletasks()
-    x = max(0, (client.screen_w - win.winfo_reqwidth()) // 2)
-    y = max(0, (client.screen_h - win.winfo_reqheight()) // 2)
-    win.geometry(f"+{x}+{y}")
-    if "xKiro" in fields:
-        fields["xKiro"].focus_set()
-
+    show("ai")
+    w, h = px(636), px(548)
+    win.geometry(f"{w}x{h}+{max(0,(client.screen_w-w)//2)}+{max(0,(client.screen_h-h)//2)}")
+    if hasattr(win, "minsize"):
+        win.minsize(w, h)
+        win.lift()
