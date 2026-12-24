@@ -202,7 +202,7 @@ INK_PALETTE: dict[str, str] = {
     "blue": "#3B82F6",
     "orange": "#FB923C",
     "yellow": "#FACC15",
-    "white": "#F8FAFC",
+    "white": "#FFFFFF",
     "ink": "#162235",
     "black": "#111827",
     "gray": "#94A3B8",
@@ -639,6 +639,8 @@ class MiniSkydiveWindowsClient:
     def _on_stop_clicked(self) -> None:
         self._pending_request = ""
         self.clear_ink(transient_only=True)
+        if getattr(self,"glass",None):
+            self.glass.expire_transient()
         if self._post_net("json", {"type": "computer.input.nack", "data": {"scope": "user"}}):
             _trace_ui("stop requested")
         else:
@@ -1002,16 +1004,16 @@ class MiniSkydiveWindowsClient:
         self._caption_ids = [rid, tid]
         self._caption_expiry = time.monotonic() + max(2.0, min(20.0, ttl_ms / 1000.0))
 
-    def _apply_ink(self, data: dict[str, Any]) -> None:
+    def _apply_ink(self, data: dict[str, Any]) -> bool | None:
         shape = str(data.get("shape", "")).lower()
         if getattr(self, "glass", None) and shape != "caption":
             if shape == "pen" and data.get("outline_goal"):
                 from skydive_agent.actions.windows_dialogs import align_notepad
                 data = align_notepad(data, self.screen_w, self.screen_h)
-            self.glass.command(data)
+            applied = self.glass.command(data)
             if shape == "clear" and not data.get("display") and not (data.get("params") or {}).get("display"):
                 self.clear_ink(transient_only=True)
-            return
+            return applied
         if shape == "clear":
             self.clear_ink()
             return
@@ -1082,12 +1084,17 @@ class MiniSkydiveWindowsClient:
             except queue.Empty:
                 break
             if kind == "disconnected":
+                if not self._restore_after_drop and self.companion:
+                    self._show_caption("Mất kết nối với dịch vụ Mini. Đang kết nối lại…")
                 self._restore_after_drop = True
             elif kind == "connected":
                 self._connection_ready()
             elif kind == "physical_stop":
                 self._pending_request = ""
             elif kind == "finished":
+                if self.companion and payload in ("paused", "max_steps"):
+                    reason = ("Mini đã tạm dừng." if payload == "paused" else "Đã đến giới hạn số bước.")
+                    self.companion.notes.add(reason + " Kiểm tra tiến độ trước khi yêu cầu tiếp tục.", False)
                 self._pending_request = ""
                 self.task_active = False
                 if self.companion:
@@ -1103,7 +1110,10 @@ class MiniSkydiveWindowsClient:
                 from skydive_agent.windows_picker import update_picker
                 update_picker(self, kind, payload)
             elif kind == "ink":
-                self._apply_ink(payload)
+                applied = self._apply_ink(payload)
+                if payload.get("ink_id"):
+                    self._post_net("json",{"type":"computer.command.results","data":{"results":[
+                        {"cmd_id":payload["ink_id"],"ok":bool(applied)}]}})
             elif kind == "transcript":
                 text, final = payload
                 if final:
@@ -1116,7 +1126,11 @@ class MiniSkydiveWindowsClient:
                 from skydive_agent.windows_updates import report
                 report(self, payload)
             elif kind == "say":
-                self._show_caption(str(payload), 7000)
+                text, density, near = payload if isinstance(payload, tuple) else (payload, None, None)
+                if self.companion:
+                    self.companion.notes.add(str(text), density=density, near=near)
+                else:
+                    self._show_caption(str(text), 7000)
             elif kind == "cursor":
                 self._move_virtual_cursor(int(payload[0]), int(payload[1]), str(payload[2]))
 
@@ -1274,6 +1288,8 @@ class MiniSkydiveWindowsClient:
                     out_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
                     escape_monitor = self._start_escape_monitor(out_queue)
                     capabilities = ["fresh_frame", "virtual_cursor", "local_picker"]
+                    if self.companion is not None:
+                        capabilities.append("windows_feedback")
                     if escape_monitor is not None:
                         capabilities.append("physical_esc")
                     await ws.send(json.dumps({
@@ -1486,7 +1502,7 @@ class MiniSkydiveWindowsClient:
                             elif etype in ("local.results", "local.progress", "local.dismiss"):
                                 self.ui_queue.put((etype, d))
                             elif etype == "task.outcome":
-                                self.ui_queue.put(("finished", None))
+                                self.ui_queue.put(("finished", d.get("outcome")))
                                 _trace_ui(f"backend outcome={d.get('outcome')} reason={d.get('reason')}")
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
@@ -1510,7 +1526,9 @@ class MiniSkydiveWindowsClient:
                             elif etype == "ink.draw":
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
-                                self.ui_queue.put(("say", d.get("text", "")))
+                                from skydive_agent.note_position import occupancy
+                                density = await asyncio.to_thread(occupancy, latest_sent_frame["frame"])
+                                self.ui_queue.put(("say", (d.get("text", ""), density, d.get("near"))))
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
@@ -1580,8 +1598,9 @@ class MiniSkydiveWindowsClient:
                         for t in tasks:
                             t.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
-            except Exception:
-                pass
+            except Exception as exc:
+                # Never log request bodies, URLs, or exception messages with credentials.
+                print(f"[WIN-WS] reconnect: {type(exc).__name__}, code={getattr(exc, 'code', None)}", flush=True)
             finally:
                 self.out_queue = None
                 if escape_monitor is not None:

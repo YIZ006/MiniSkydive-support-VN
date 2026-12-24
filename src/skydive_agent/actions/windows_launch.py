@@ -41,7 +41,7 @@ _SYNONYMS = {
 def pending_launch(text: str) -> bool:
     """A partial filename may be followed by an extension or a different target."""
     plain = _plain(text)
-    if re.search(r"\bsu\s*do\s*ku\b", plain):
+    if re.search(r"\b(?:ve do thi|ve ham so|plot|su\s*do\s*ku)\b", plain):
         return True
     if re.search(r"\b(?:browser|trinh duyet)\b", plain):
         return False

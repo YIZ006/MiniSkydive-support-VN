@@ -32,6 +32,7 @@ class Mark:
     size: float
     text: str = ""
     background: bool = True
+    alpha: float = 1.0
 
     def bounds(self, scale, measure):
         if self.kind == "label":
@@ -161,11 +162,11 @@ class Notebook:
         points = [(float(x), float(y)) for x, y in points]
         if not all(isfinite(v) and abs(v) < 1e7 for pair in points for v in pair):
             return set()
-        size = float(params.get("size", 16) if label else params.get("width", 22 if kind == "marker" else 5))
+        size = float(params.get("size", 21) if label else params.get("width", 22 if kind == "marker" else 5))
         if not isfinite(size) or size <= 0:
             return set()
         size = min(144, max(8 if label else 1, size))
-        default = "#F8FAFC" if label else "#FFB547" if kind == "marker" else "#FF685C"
+        default = "#FFFFFF" if label else "#FFB547" if kind == "marker" else "#FF685C"
         color = resolve_color(data.get("color"), default)
         changed = set()
         for d in self.displays if desktop else [self.displays[index]]:

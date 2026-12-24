@@ -26,6 +26,9 @@ def _search_title(title: str, goal: str) -> str:
 class WindowsTurn:
     def __init__(self, goal):
         self.goal = goal
+        self.research = bool(re.search(
+            r"\b(tìm hiểu|tra cứu|nghiên cứu|kiểm chứng|tìm thông tin|tim hieu|tra cuu|nghien cuu|tim thong tin|research|investigate)\b",
+            goal,re.I))
         self.web = bool(re.search(
             r"\b(wikipedia|tìm trên (?:web|mạng)|tìm kiếm trên (?:web|mạng)|web search|search the web|"
             r"trang nguồn|đừng đoán url)\b", goal, re.I))
@@ -36,8 +39,25 @@ class WindowsTurn:
         self.submitted = False
         self.changed = False
         self.checked = False
+        self.misses = 0
+        self.feedback = False
+        self.inspect_only = bool(re.search(
+            r"\b(?:không (?:thay đổi|đổi|chỉnh|thay) (?:cài đặt|thiết lập)|chỉ đọc|read.only|do not change settings)\b",
+            goal,re.I))
+        self.readable = False
+        self.blocked_clicks = 0
+
+    def stalled(self, unchanged):
+        self.misses = self.misses + 1 if unchanged else 0
+        return self.misses >= 3
 
     def prompt(self):
+        if self.research:
+            return ("\nResearch the user's exact subject. Inspect relevant source text, not search snippets. "
+                    "Read a primary source and look for independent corroboration, including conflicting evidence. "
+                    "Give citations next to claims, distinguish verified facts from inference, and name unresolved points. "
+                    "If evidence is missing, search again with a different query or state the limitation. "
+                    "Do not rely on previous replies, or claim to have read failed downloads.")
         if self.web:
             return (
                 "\nUse search, not a guessed article path. A browser tab, URL or title alone is not proof. "
@@ -82,4 +102,6 @@ class WindowsTurn:
                          any(k.casefold() in ("enter", "return") for k in cmd.args.get("keys", ())))):
             self.submitted = True
             return True
-        return self.saving and cmd.verb == "type"
+        if self.feedback and not self.web and not self.saving:
+            return cmd.verb in ("click","double_click","open_app","type","scroll")
+        return self.saving and cmd.verb=="type"

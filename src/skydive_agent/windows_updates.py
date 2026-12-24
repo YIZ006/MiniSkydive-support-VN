@@ -15,7 +15,7 @@ import re
 import threading
 import urllib.request
 
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 REPO = "YIZ006/MiniSkydive-support-VN"
 PAGE = f"https://github.com/{REPO}/releases/latest"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"

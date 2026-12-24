@@ -11,6 +11,7 @@ Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import copy
 import json
 import math
@@ -309,6 +310,10 @@ def _build_ink_stroke(
 
 
 class _SkydiveWireExecutor:
+    @property
+    def windows_feedback(self):
+        return "windows_feedback" in self._session.client_capabilities
+
     """ActionExecutor bridging `SkyDiveRuntime` fast-action stream -> `Skydive-Agent.app`."""
 
     def __init__(self, session: "SkydiveAppSession") -> None:
@@ -353,7 +358,27 @@ class _SkydiveWireExecutor:
                 goal = getattr(self._session.runtime, "_current_goal", "") or ""
                 if re.search(r"\b(?:khoanh|vòng tròn|quanh chữ|circle)\b", goal, re.I):
                     payload["outline_goal"] = goal[:500]
-            await self._session.emit("ink.draw", **payload)
+            if (verb=="label" and self.windows_feedback and "nx" in payload["params"] and not payload.get("display")
+                    and sys.platform=="win32" and self._session._resolved_target()=="windows"):
+                from ..actions.windows_access import label_rows
+                try:
+                    payload["rows"]=await asyncio.to_thread(label_rows,payload["params"])
+                except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
+                    pass
+            if (self.windows_feedback and verb in ("pen","marker","label","clear")
+                    and self._session._resolved_target()=="windows"):
+                if payload.get("outline_goal") and sys.platform=="win32":
+                    from ..actions.windows_access import align_control
+                    try:
+                        payload=await asyncio.to_thread(align_control,payload)
+                    except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
+                        pass
+                reply=await self._session.request_ink(payload)
+                if not reply or not reply.get("ok"):
+                    return ActionResult(command=cmd,ok=False,elapsed_ms=(time.perf_counter()-t0)*1000,
+                                        error="Chưa xác nhận được lớp vẽ. Kiểm tra vị trí và độ dài nhãn.")
+            else:
+                await self._session.emit("ink.draw", **payload)
             if verb == "caption":
                 self._session.append_task_note(cmd.args["text"])
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
@@ -363,9 +388,28 @@ class _SkydiveWireExecutor:
             if text:
                 print(f"[SAY] {text}", flush=True)
                 self._session.mark_fast_said()
-                await self._session.emit("say", text=text)
+                extra = {}
+                box = cmd.args.get("near")
+                if (isinstance(box, (list, tuple)) and len(box) == 4
+                        and all(type(v) in (int, float) and 0 <= v <= 100000 for v in box)
+                        and self._session._resolved_target() == "windows"):
+                    ref = frame or self._session.latest_app_frame
+                    if ref:
+                        w,h = _frame_size(ref) if self._session.runtime.cfg.agent.coord_space == "pixel" else (1000,1000)
+                        if box[0] < box[2] <= w and box[1] < box[3] <= h:
+                            extra["near"] = [v/n for v,n in zip(box,(w,h,w,h))]
+                await self._session.emit("say", text=text, **extra)
                 self._session.append_task_note(text)
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=False)
+
+        if verb == "plot":
+            from ..actions.windows_plot import marks
+            if "question" in cmd.args:
+                await self._session.emit("say", text=cmd.args["question"])
+            else:
+                for mark in marks(cmd.args):
+                    await self._session.emit("ink.draw", **mark)
+            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter()-t0)*1000)
 
         if verb == "sudoku":
             session = self._session
@@ -409,6 +453,43 @@ class _SkydiveWireExecutor:
             if cmd.args.get("lookup") and self._session._resolved_target() == "windows":
                 executor.local_picker = (self._session.pick_local
                                          if "local_picker" in self._session.client_capabilities else None)
+            if (sys.platform=="win32" and self._session._resolved_target()=="windows"
+                    and self.windows_feedback and app_name.casefold() in ("notepad","notepad.exe")
+                    and not cmd.args.get("select_only")):
+                from ..actions.windows_access import editor_windows, focus_editor, _user
+                before = editor_windows()
+                previous = _user().GetForegroundWindow()
+                result = await executor.execute(cmd,frame)
+                if result.ok:
+                    # ShellExecute may return with only the frame created. Wait for the
+                    # new editor, never choose another document by title.
+                    from ..actions.windows_dialogs import _child
+                    target = None
+                    for _ in range(22):
+                        new = editor_windows()-before
+                        if len(new)==1:
+                            h = next(iter(new))
+                            if _child(h,"Edit") or _child(h,"RichEditD2DPT"):
+                                target = h
+                                break
+                        await asyncio.sleep(.08)
+                    if target is None and _user().GetForegroundWindow() in before:
+                        # Modern Notepad can reuse an existing window for a new tab.
+                        return result
+                    if target is not None:
+                        await asyncio.sleep(.28)
+                        if _user().GetForegroundWindow() == previous:
+                            try:
+                                await asyncio.to_thread(focus_editor,target)
+                            except (OSError,subprocess.TimeoutExpired):
+                                pass
+                        await asyncio.sleep(.18)
+                    verified = target is not None and _user().GetForegroundWindow()==target
+                    print(f"[APP] editor_ready={target is not None} foreground={verified}",flush=True)
+                    if not verified:
+                        return ActionResult(command=cmd,ok=False,elapsed_ms=(time.perf_counter()-t0)*1000,
+                                            error="Notepad chưa nhận tiêu điểm. Đã dừng để tránh nhập nhầm.")
+                return result
             return await executor.execute(cmd, frame)
 
         if verb == "open_url":
@@ -878,6 +959,18 @@ class SkydiveAppSession:
             if detail:
                 d["detail"] = detail
             await self.emit("computer.label.updated", **d)
+
+    async def request_ink(self, payload):
+        key = self.next_cmd_id()
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[key] = fut
+        try:
+            await self.emit("ink.draw", ink_id=key, **payload)
+            return await asyncio.wait_for(fut,timeout=3.)
+        except TimeoutError:
+            return None
+        finally:
+            self._pending.pop(key,None)
 
     async def request_cmd(self, cmd_id: str, item: dict[str, Any], *, timeout: float = 30.0) -> dict[str, Any] | None:
         loop = asyncio.get_running_loop()

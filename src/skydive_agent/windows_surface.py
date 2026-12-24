@@ -175,9 +175,9 @@ def _extra_face(name, size):
 
 
 @lru_cache(2048)
-def _font_for(char, size):
+def _font_for(char, size, bold=False):
     """Pillow has no Windows font linking. Compare to the font's missing glyph."""
-    primary = face(size)
+    primary = face(size, bold)
     if ord(char) < 128:
         return primary
     for name in (None, "seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf", "msgothic.ttc",
@@ -189,9 +189,10 @@ def _font_for(char, size):
 
 
 class CaptionFont:
-    def __init__(self, size):
+    def __init__(self, size, bold=False):
         self.size = size
-        self.primary = face(size)
+        self.bold = bold
+        self.primary = face(size, bold)
 
     def runs(self, text):
         if not text:
@@ -201,7 +202,7 @@ class CaptionFont:
             return
         font, run = None, []
         for part in clusters(text):
-            selected = _font_for(part[0], self.size)
+            selected = _font_for(part[0], self.size, self.bold)
             if run and selected is not font:
                 yield font, "".join(run)
                 run = []
@@ -382,9 +383,9 @@ def wrap_lines(text, font, cap):
 
 
 def bubble(flow, width, sp):
-    font = CaptionFont(sp(15))
+    font = CaptionFont(sp(20), True)
     cap = width-sp(32)
-    key = (len(flow.parts),cap,sp(15))
+    key = (len(flow.parts),cap,sp(20))
     if flow.layout_key != key:
         flow.layout = wrap_lines(display_text("".join(flow.parts)).expandtabs(4),font,cap)
         flow.layout_key = key
@@ -394,21 +395,26 @@ def bubble(flow, width, sp):
         rows.extend((line,line) for _,line in wrap_lines(display_text(flow.preview).expandtabs(4),font,cap))
     rows = rows[-7:]
     lines = [shown for shown,_ in rows]
-    line_h = max(sp(21),sum(font.primary.getmetrics()))
+    line_h = sum(font.primary.getmetrics())+sp(9)
     w = min(width, max(sp(105), math.ceil(max(font.getlength(full) for _,full in rows))+sp(32)))
 
 
     h = len(lines)*line_h+sp(18)
     pad = sp(12)
-    im = shade(w,h,pad,sp(14)).copy()
-    fill = Image.new("RGBA",(w,h),(26,31,43))
-    fill.putalpha(mask(w,h,sp(14)).point(lambda a:a*.96))
-    im.alpha_composite(fill,(pad,pad))
+    im = Image.new("RGBA",(w+2*pad,h+2*pad))
     draw = ImageDraw.Draw(im)
     for i,line in enumerate(lines):
-        x = pad+sp(15)
-        baseline = pad+sp(9)+i*line_h+font.primary.getmetrics()[0]
+        if not line.strip():
+            continue
+        x = pad+sp(9)
+        top = pad+sp(5)+i*line_h
+        bw = math.ceil(font.getlength(line.rstrip())) + sp(18)
+        bh = line_h-sp(3)
+        bg = Image.new("RGBA",(bw,bh),"black")
+        bg.putalpha(mask(bw,bh,sp(7)))
+        im.alpha_composite(bg,(pad,top))
+        baseline = top+sp(3)+font.primary.getmetrics()[0]
         for selected, run in font.runs(line):
-            draw.text((round(x), baseline), run, anchor="ls", font=selected, fill="#f5f8ff")
+            draw.text((round(x), baseline), run, anchor="ls", font=selected, fill="#ffffff")
             x += selected.getlength(run)
     return im

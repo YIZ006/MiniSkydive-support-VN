@@ -1,7 +1,9 @@
 """Post-action low-thinking JSON reflector sharing 100% of the append-only 32K KV-cache prefix."""
 from __future__ import annotations
 
+import asyncio
 import json
+import httpx
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -189,17 +191,25 @@ class PostActionReflector:
             f"Goal: {goal}\n"
             f"[BASH TOOL RESULT]\n"
             f"{bash_result.format_text()}\n"
+            "A failed, blocked or empty fetch does not establish that you read a source. Check actual stdout. "
+            "Do not nest run_bash in a command. If a source failed, navigate to it or a credible alternative in the browser. "
             "Use the command result above to decide whether the goal is now complete, invoke another `run_bash ...` / `recall_history ...`, "
             "or provide the next concrete action plan (including `say \"...\"` if the user needs the result shown on screen). "
             "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
         )
-        return await self._run_reflect_turn(
+        report = await self._run_reflect_turn(
             prompt=bash_prompt,
             memory=memory,
             frame=None,
             extra_frames=None,
             tag_prefix=f"reflect_bash_{tool_index}_step_{step}",
         )
+        if (bash_result.exit_code or bash_result.blocked or bash_result.timed_out) and report.decision.task_completed:
+            report.decision = ReflectionDecision(
+                task_completed=False, should_continue=True,
+                next_action_plan="Last tool failed. Verify independently from visible content. "
+                "If unavailable, explicitly report the failed check and unknowns, then stop. Do not retry the same command.")
+        return report
 
     async def cleanup_proactive_state(
         self,
@@ -273,9 +283,10 @@ class PostActionReflector:
             raise
         memory.record_usage(res.usage)
 
+        repaired = False
         try:
             decision = parse_reflection_json(res.content)
-        except Exception as exc:
+        except ValueError:
             if not res.content.strip() and res.reasoning_content:
                 decision = ReflectionDecision(
                     task_completed=False,
@@ -283,14 +294,27 @@ class PostActionReflector:
                     next_action_plan="Inspect the latest live screenshot directly and execute the immediate next action now.",
                 )
             else:
-                decision = ReflectionDecision(
-                    task_completed=False,
-                    should_continue=False,
-                    next_action_plan=f"invalid reflection JSON: {exc}",
-                )
+                # Retry only the decision, never replay an already executed command.
+                print("[REFLECT] invalid JSON; retrying decision once", flush=True)
+                retry_messages = [*messages, {"role": "assistant", "content": "{}"},
+                                  {"role": "user", "content": (
+                                      "Your previous decision was malformed. Based on the same observations, "
+                                      "return one short valid JSON object with task_completed, should_continue, "
+                                      "next_action_plan (one sentence). Do not repeat completed actions.")}]
+                try:
+                    retry = await asyncio.wait_for(self.llm.reflect_low_thinking(retry_messages), 10)
+                    memory.record_usage(retry.usage)
+                    res.elapsed_ms += retry.elapsed_ms
+                    decision = parse_reflection_json(retry.content)
+                except (ValueError, RuntimeError, OSError, httpx.HTTPError):
+                    decision = ReflectionDecision(
+                        task_completed=False, should_continue=False,
+                        next_action_plan="invalid reflection JSON after retry",
+                    )
+                repaired = True
 
         # Append the reflection JSON reply verbatim so the next fast-action call reuses 100% of this KV cache!
-        reply_to_store = res.content.strip() or decision.model_dump_json()
+        reply_to_store = decision.model_dump_json() if repaired or not res.content.strip() else res.content.strip()
         memory.append_assistant(reply_to_store, tag=f"{tag_prefix}_reply")
 
         return ReflectionReport(

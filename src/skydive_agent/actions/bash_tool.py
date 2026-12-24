@@ -193,6 +193,8 @@ def parse_bash_directive(plan: str) -> str | None:
 
 
 def check_bash_safety(command: str, *, platform: str | None = None) -> str | None:
+    if re.search(r"(?:^|[;&|\r\n])\s*run_bash(?:\s|$)",command,re.I):
+        return "Nested run_bash directive. Send one tool directive per turn, never a shell chain of tool directives."
     for pat, reason in _DANGEROUS_PATTERNS:
         if pat.search(command):
             return reason

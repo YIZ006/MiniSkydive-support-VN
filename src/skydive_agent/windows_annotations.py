@@ -1,6 +1,7 @@
 """Persistent desktop annotations for the native Windows companion."""
 from __future__ import annotations
 
+import time
 import ctypes as ct
 from ctypes import wintypes as wt
 from dataclasses import replace
@@ -60,12 +61,18 @@ def draw_mark(image, mark, scale, x0, y0):
         w, h, dx, dy = label_metrics(mark.text, size, scale)
         if mark.background:
             light = sum(c*k for c, k in zip(rgb, (.299,.587,.114))) > 141
-            bg = (13,20,35,218) if light else (249,251,255,232)
-            draw.rounded_rectangle((x,y,x+w-1,y+h-1), round(6*scale), fill=bg)
+            bg = (0,0,0,255) if light else (249,251,255,232)
+            font = face(size, True)
+            pad = round(6*scale)
+            step = font.getbbox("A")[3] + 4
+            for i, line in enumerate(mark.text.split("\n")):
+                if line.strip():
+                    l,t,r,b = draw.textbbox((x+dx,y+dy+i*step),line.rstrip(),font=font)
+                    draw.rounded_rectangle((l-pad,t-pad,r+pad-1,b+pad-1),round(6*scale),fill=bg)
         draw.multiline_text((x+dx,y+dy), mark.text, fill=rgb, font=face(size, True))
     else:
         width = max(1, round(mark.size*scale))
-        color = (*rgb, 101 if mark.kind == "marker" else 249)
+        color = (*rgb, round((101 if mark.kind == "marker" else 249)*mark.alpha))
         draw.line(pts, fill=color, width=width, joint="curve")
         r = width//2
         for x, y in (pts[0], pts[-1]):
@@ -107,6 +114,22 @@ def render(sheet, items, selected=None):
     return im, x+d.left, y+d.top
 
 
+def retract(mark, progress):
+    """Trim by arc length so even a two-point line retracts smoothly."""
+    pts = mark.points
+    keep = 1-progress*progress*(3-2*progress)
+    lengths = [hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(pts,pts[1:])]
+    left = sum(lengths)*keep
+    result = [pts[0]]
+    for a,b,n in zip(pts,pts[1:],lengths):
+        if n and left <= n:
+            result.append(tuple(x+(y-x)*left/n for x,y in zip(a,b)))
+            break
+        result.append(b)
+        left -= n
+    return replace(mark,points=tuple(result),alpha=keep)
+
+
 class Glass:
     """One retained surface per display plus a small moving preview and one opt-in input plane."""
     def __init__(self, client, resolve_color):
@@ -120,14 +143,18 @@ class Glass:
         self.mode = "view"
         self.hidden = False
         self.color = "#38BDF8"
+        self.label_color = "#FFFFFF"
         self.dirty = set()
+        self.life = {}
+        self.fading = []
+        self.tick = None
         self.timer = None
         self.watch = self.root.after(1250, self.check)
         self.root.bind("<Destroy>", self.dispose, add="+")
 
     def dispose(self, event):
         if event.widget == self.root:
-            for timer in (self.timer,self.watch):
+            for timer in (self.timer,self.watch,self.tick):
                 if timer:
                     self.root.after_cancel(timer)
 
@@ -161,12 +188,77 @@ class Glass:
     def sheet(self):
         return self.book.sheets[self.active]
 
+    def animate_ink(self):
+        self.tick = None
+        now = time.monotonic()
+        u = ct.windll.user32
+        fg = u.GetForegroundWindow()
+        if fg and u.GetAncestor(self.root.winfo_id(),2)==fg:
+            fg = 0
+        for key,sheet in self.book.sheets.items():
+            if self.active==key:
+                continue
+            for i in reversed(range(len(sheet.items))):
+                m = sheet.items[i]
+                if id(m) not in self.life:
+                    continue
+                _,deadline,owner = self.life[id(m)]
+                if now >= deadline or (fg and owner and fg!=owner):
+                    sheet.items.pop(i)
+                    self.life.pop(id(m))
+                    if m.kind!="label":
+                        self.fading.append((key,m,now))
+                    self.invalidate(key)
+        current = {id(m) for s in self.book.sheets.values() for m in s.items}
+        self.life = {i:v for i,v in self.life.items() if i in current}
+        for key,_,_ in self.fading:
+            if key in self.book.sheets:
+                self.invalidate(key)
+        self.fading = [f for f in self.fading if now-f[2]<.42]
+        if self.life or self.fading:
+            self.tick = self.root.after(16 if self.fading else 120,self.animate_ink)
+
+    def expire_transient(self):
+        for i,(m,_,owner) in list(self.life.items()):
+            self.life[i]=(m,0,owner)
+
     def command(self, data):
         try:
+            accepted = False
+            old = {k:list(s.items) for k,s in self.book.sheets.items()}
+            now = time.monotonic()
             for key in self.book.apply(data, self.resolve_color):
+                if data["shape"]=="clear":
+                    self.fading.extend((key,m,now) for m in old[key] if m.kind!="label")
+                else:
+                    m = self.book.sheets[key].items[-1]
+                    if m.kind=="label" and data.get("rows"):
+                        from .actions.windows_access import align_label
+                        sheet = self.book.sheets[key]
+                        adjusted = align_label(m,sheet.display,data["rows"],measure)
+                        if adjusted is None:
+                            sheet.items.pop()
+                            self.client._show_caption("Không đủ khoảng trống để đặt nhãn an toàn.")
+                            continue
+                        m = sheet.items[-1] = adjusted
+                    ttl = data.get("ttl_ms",0 if m.kind=="label" else 14000)
+                    if ttl and ttl>0:
+                        u = ct.windll.user32
+                        owner = u.GetForegroundWindow()
+                        if owner==u.GetAncestor(self.root.winfo_id(),2) or m.kind=="label":
+                            owner = 0
+                        self.life[id(m)] = (m,now+ttl/1000,owner)
+                if self.tick:
+                    self.root.after_cancel(self.tick)
+                self.tick = self.root.after(16,self.animate_ink)
                 if self.active == key and data["shape"] == "clear":
                     self.cancel()
                 self.invalidate(key)
+                accepted = True
+            if data.get("ink_id") and accepted and self.timer:
+                self.root.after_cancel(self.timer)
+                self.flush()
+            return accepted and (not self.hidden or data["shape"]=="clear")
         except (TypeError, KeyError, AttributeError, ValueError, IndexError, OverflowError):
             self.client._show_caption("Tọa độ hoặc định dạng chú thích không hợp lệ.")
 
@@ -194,6 +286,8 @@ class Glass:
             if selected is not None and self.gesture:
                 marks = marks[:selected]+marks[selected+1:]
                 selected = None
+            marks = marks + [retract(m,min(1,(time.monotonic()-t)/.42))
+                             for k,m,t in self.fading if k==key]
             frame = None if self.hidden else render(sheet,marks,selected)
             if frame:
                 if key not in self.layers:
@@ -275,9 +369,12 @@ class Glass:
 
     def choose_color(self):
         from tkinter.colorchooser import askcolor
-        value = askcolor(self.color,parent=self.bar)[1]
+        value = askcolor(self.label_color if self.mode=="label" else self.color,parent=self.bar)[1]
         if value and self.bar:
-            self.color = value
+            if self.mode=="label":
+                self.label_color = value
+            else:
+                self.color = value
             self.swatch.configure(fg=value)
             if self.selected is not None:
                 marks = self.sheet.items
@@ -287,6 +384,8 @@ class Glass:
     def switch(self, mode):
         self.cancel()
         self.mode = mode
+        if self.bar:
+            self.swatch.configure(fg=self.label_color if mode=="label" else self.color)
         for key,b in self.buttons.items():
             b.configure(bg="#1562bc" if key==mode else "#202a3b")
         if mode == "view":
@@ -334,7 +433,7 @@ class Glass:
         if not text or not text.strip() or self.active != sheet.display.name:
             return
         if original is None:
-            sheet.items.append(Mark("label",(p,),self.color,20,text.strip()[:2048]))
+            sheet.items.append(Mark("label",(p,),self.label_color,21,text.strip()[:2048]))
         elif index < len(sheet.items) and sheet.items[index] is original:
             sheet.items[index] = replace(original,text=text.strip()[:2048])
         self.invalidate(self.active)

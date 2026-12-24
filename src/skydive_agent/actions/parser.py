@@ -257,6 +257,21 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
     # Handle string-argument verbs BEFORE shlex.split so contractions (It's) or unclosed quotes never drop replies!
     parts = line.split(None, 1)
     first_verb = parts[0].lower()
+    if first_verb == "say_near":
+        fields = line.split(None, 5)
+        if len(fields) != 6:
+            return None
+        text = _unquote(fields[-1])
+        if not text:
+            return None
+        args = {"text": text}
+        try:
+            box = [float(v) for v in fields[1:5]]
+            if 0 <= box[0] < box[2] <= 100000 and 0 <= box[1] < box[3] <= 100000:
+                args["near"] = box
+        except ValueError:
+            pass
+        return ActionCommand(verb="say", args=args, raw=line)
     overlay_verb = _OVERLAY_ALIASES.get(first_verb, first_verb)
     if overlay_verb in _OVERLAY_OPTIONS:
         try:

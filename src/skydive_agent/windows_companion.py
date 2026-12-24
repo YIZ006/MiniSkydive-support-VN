@@ -205,6 +205,8 @@ class FloatingCompanion:
         if ctypes.windll.user32.FindWindowW(None, "Skydive"):
             self.anchor += sp(320) if client.screen_w >= sp(960) else sp(248)
         self.surface = Surface(root)
+        from .windows_notes import Notes
+        self.notes = Notes(client)
         self.popup = Surface(root)
         self.pointer_surface = Surface(root)
         self.flow = CaptionFlow()
@@ -287,6 +289,9 @@ class FloatingCompanion:
         c = self.client
         menu = c.tk.Menu(self.root, tearoff=False, font=self.font)
         menu.add_command(label="Nhập yêu cầu", command=self.edit)
+        menu.add_command(label="Xem lại ghi chú gần nhất", command=self.notes.replay,
+                         state="normal" if self.notes.last else "disabled")
+        menu.add_command(label="Ẩn ghi chú", command=self.notes.hide)
         menu.add_command(label="Gọi lại yêu cầu gần nhất", command=c._recall_request,
                          state="normal" if c._last_request else "disabled")
         menu.add_command(label="Mở rộng" if self.compact else "Thu gọn",
@@ -604,7 +609,7 @@ class FloatingCompanion:
             widget(glass.bar)
         widget(self.editor)
         layers.append(self.surface.owner.value)
-        for surface in (self.surface, self.popup, self.pointer_surface):
+        for surface in (self.surface, self.popup, self.notes.surface, self.pointer_surface):
             picture(surface)
         if glass:
             widget(glass.plane)
@@ -654,8 +659,9 @@ class FloatingCompanion:
             self.last_paint = now
             self._dirty = False
         self._caption_tick(now)
+        self.notes.tick(now)
         cost = time.perf_counter()-now
-        fast = changing or self.drag or self.rebound or self.flow.index < len(self.flow.parts)
+        fast = changing or self.notes.animating or self.drag or self.rebound or self.flow.index < len(self.flow.parts)
         self._timer = self.root.after(max(2,round((.016 if fast else .025)*1000-cost*1000)),self.animate)
 
     def render(self,now):
@@ -742,6 +748,7 @@ class FloatingCompanion:
         self.flow.push(text,time.perf_counter(),ttl,**flags)
 
     def clear_caption(self):
+        self.notes.clear()
         self.flow = CaptionFlow()
         self.cap_state = None
         self.popup.hide()

@@ -935,8 +935,8 @@ class WindowsExecutor:
             return
         arr = (_INPUT * len(items))(*items)
         sent = ctypes.windll.user32.SendInput(len(items), arr, ctypes.sizeof(_INPUT))  # type: ignore[attr-defined]
-        if sent == 0:
-            raise RuntimeError("Win32 SendInput returned 0 (target window may be running elevated as Administrator)")
+        if sent != len(items):
+            raise RuntimeError("Win32 SendInput incomplete (target window may be running elevated as Administrator)")
 
     def _mouse_input(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> _INPUT:
         inp = _INPUT()
@@ -1013,6 +1013,18 @@ class WindowsExecutor:
         hwnd = user.WindowFromPoint(wt.POINT(x, y))
         if not hwnd:
             raise RuntimeError("Không xác định được cửa sổ nhận chuột.")
+        if verb in ("click","double_click","right_click"):
+            from .windows_dialogs import _user
+            u = _user()
+            self._click_root = u.GetAncestor(hwnd,2)
+            self._click_time = time.monotonic()
+            if self._click_root and self._click_root != u.GetForegroundWindow():
+                u.SetForegroundWindow(self._click_root)
+                from .windows_access import focus_editor
+                from .windows_dialogs import _class
+                if _class(hwnd) in ("Edit","RichEditD2DPT") and _class(self._click_root)=="Notepad":
+                    if not focus_editor(self._click_root):
+                        raise RuntimeError("Không đưa được Notepad lên trước. Chưa nhập.")
         def pack(x, y):
             if not (-32768 <= x <= 32767 and -32768 <= y <= 32767):
                 raise ValueError("Tọa độ ngoài phạm vi chuột riêng.")
@@ -1025,6 +1037,18 @@ class WindowsExecutor:
             if not user.ScreenToClient(hwnd, ctypes.byref(p)):
                 raise ctypes.WinError(ctypes.get_last_error())
             return pack(p.x, p.y)
+        if verb=="scroll" and args.get("dy") and not args.get("dx"):
+            from .windows_access import xaml_at,query
+            host=xaml_at(x,y)
+            if host:
+                query(host,point,int(args["dy"]))
+                return
+        if verb == "click" and args.get("button", "left") == "left":
+            from .windows_access import xaml_at, query
+            host = xaml_at(x,y)
+            if host:
+                query(host,point)
+                return
         pos = local(point)
         if verb == "scroll":
             for axis, msg, sign in (("dy", 0x20A, -1), ("dx", 0x20E, 1)):
@@ -1212,6 +1236,14 @@ class WindowsExecutor:
 
             if sys.platform == "win32" and hasattr(ctypes, "WinDLL"):
                 from .windows_dialogs import save_filename
+                from .windows_dialogs import _user
+                from .windows_access import verified_edit
+                root = _user().GetForegroundWindow()
+                if not root or (time.monotonic()-getattr(self,"_click_time",-100) < 12
+                                and getattr(self,"_click_root",root) != root):
+                    raise RuntimeError("Cửa sổ nhận phím khác đích vừa bấm. Chưa nhập.")
+                if verified_edit(root,text):
+                    return
                 if save_filename(text, type_text):
                     return
             type_text(text)
@@ -1313,6 +1345,7 @@ class WindowsExecutor:
                 await approach_tree(self)
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000)
             if verb == "open_app":
+                self._click_time = -100
                 if cmd.args.get("lookup"):
                     from .windows_search import open_named
                     await open_named(cmd.args["text"], cmd.args["lookup"], WINDOWS_APP_ALIASES,

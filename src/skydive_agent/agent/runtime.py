@@ -7,6 +7,8 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import inspect
 import io
 import math
@@ -122,6 +124,7 @@ class SkyDiveRuntime:
         self._active_task: asyncio.Task[dict[str, Any]] | None = None
         self._prefill_task: asyncio.Task[None] | None = None
         self._server_len_checked: bool = False
+        self._plot_formula = ""
         self._current_goal: str | None = None
         self._details: list[str] = []
         self._accept_details = False
@@ -935,8 +938,17 @@ class SkyDiveRuntime:
         # Resolve standalone overlay clears and Windows launches before capture or model calls.
         instant_cmd = None if proactive_watch or early_partial else match_instant_clear(goal)
         if not (proactive_watch or early_partial or instant_cmd) and self._resolved_target() == "windows":
-            instant_cmd = match_windows_launch(goal)
-        local_action = instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url", "minecraft_tree", "sudoku")
+            from ..actions.windows_plot import request, polynomial
+            instant_cmd = request(goal, self._plot_formula)
+            if instant_cmd:
+                self._plot_formula = instant_cmd.args.get("formula", "")
+            else:
+                try:
+                    self._plot_formula = polynomial(goal.lower())[0]
+                except (ValueError, SyntaxError, OverflowError):
+                    self._plot_formula = ""
+                instant_cmd = match_windows_launch(goal)
+        local_action = instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url", "minecraft_tree", "sudoku", "plot")
         self._accept_details = not (instant_cmd or proactive_watch or early_partial)
         if not instant_cmd and not self._server_len_checked:
             self._server_len_checked = True
@@ -1250,10 +1262,22 @@ class SkyDiveRuntime:
                         "and emit all lines before done. If missing, say what to show once and end."
                     )
                 if windows_turn:
+                    windows_turn.feedback = getattr(self.executor,"windows_feedback",False) is True
                     fast_user_text += windows_turn.prompt()
+                    if windows_turn.feedback:
+                        fast_user_text += "\nVerify each step on the new image, track ALL remaining requested actions even after overlays. If Vietnamese is requested, translate field names into accented Vietnamese for labels AND document lines. Use only 1-3 short words per label. Keep the original values verbatim."
                     windows_turn.checked = False
                     windows_turn.changed = False
                 latest_attached = attach_extra_frames[-1] if attach_extra_frames else attach_frame
+                if windows_turn and windows_turn.feedback and latest_attached and sys.platform=="win32" and self.cfg.agent.coord_space=="pixel":
+                    try:
+                        from ..actions.windows_access import hints
+                        windows_turn.readable = False
+                        ui_text = await asyncio.to_thread(hints,latest_attached,goal)
+                        windows_turn.readable = windows_turn.inspect_only and ui_text.startswith("\nRequested fields")
+                        fast_user_text += ui_text
+                    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                        pass
                 if latest_attached is not None:
                     self._last_visual_seq_seen = latest_attached.seq
                 post_action_stale_note = ""
@@ -1313,6 +1337,12 @@ class SkyDiveRuntime:
                             continue
                         if windows_turn:
                             cmd = windows_turn.route(cmd)
+                            if windows_turn.readable and cmd.verb in ("click","double_click","drag","right_click"):
+                                windows_turn.blocked_clicks += 1
+                                if windows_turn.blocked_clicks > 2:
+                                    raise RuntimeError("Đã thấy mục cần đọc. Dừng để không thay đổi cài đặt.")
+                                observe = True
+                                cmd = ActionCommand("wait",{"ms":120},"wait 120 # read-only fields already visible; skip redundant click")
                             # Navigation may finish while the model is still streaming.
                             # Drop a stale click (and all following commands in this burst).
                             if (windows_turn.web and windows_turn.submitted and pull_initial
@@ -1348,7 +1378,7 @@ class SkyDiveRuntime:
                             # - Wakes immediately (<1ms) when live speech arrives.
                             # - For visual animations, collects a compact multi-frame motion burst rather than aborting on 1 frame.
                             t_w0 = time.perf_counter()
-                            wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 2500))
+                            wait_ms = max(50, min(int(cmd.args.get("ms", 500)), 10000 if windows_turn and windows_turn.feedback else 2500))
                             if not self._live_speech_event.is_set() and not self._cancel_event.is_set():
                                 if not self._live_stream_frames and not self._live_stream_notes:
                                     self._live_stream_event.clear()
@@ -1379,7 +1409,7 @@ class SkyDiveRuntime:
                         step_results.append(res)
                         await self._emit("action.result", step=step, **res.to_dict())
                         if windows_turn and (windows_turn.boundary(cmd) or
-                                             (windows_turn.saving and not res.ok)):
+                                             ((windows_turn.saving or windows_turn.feedback) and not res.ok)):
                             observe = True
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
@@ -1437,7 +1467,7 @@ class SkyDiveRuntime:
                 self.memory.record_usage(fast_usage)
                 await self._resume_event.wait()
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
-                if windows_turn and (windows_turn.web or windows_turn.saving) and step_results:
+                if windows_turn and (windows_turn.web or windows_turn.saving or windows_turn.feedback) and step_results:
                     raw_action_text = "\n".join(r.command.raw for r in step_results)
                 if self._details:
                     raw_action_text = "\n".join(r.command.raw for r in step_results) or "noop"
@@ -1532,12 +1562,22 @@ class SkyDiveRuntime:
                 post_frame_fresh = True
                 if windows_turn and windows_turn.web and windows_turn.submitted and not is_pure_wait and had_gui_action:
                     await asyncio.sleep(.55)
-                if had_gui_action and pull_initial and windows_turn and (windows_turn.web or windows_turn.saving):
+                if had_gui_action and pull_initial and windows_turn and (windows_turn.web or windows_turn.saving or (windows_turn.feedback and not is_pure_wait)):
                     # The Windows client acknowledges a unique capture request. Two captures
                     # can share a Windows clock tick. Never substitute the startup cache.
                     fresh = await self._fresh_frame_provider(self._frame_seq + 1)
                     if fresh is None:
                         raise RuntimeError("Chưa lấy được ảnh mới để kiểm tra kết quả. Đã dừng thao tác.")
+                    # A new capture can still show the previous page during XAML navigation.
+                    if (windows_turn.feedback and latest_attached and
+                            any(r.ok and r.command.verb in ("click","scroll","open_app") for r in step_results)
+                            and self._visual_diff_ratio(latest_attached.jpeg_bytes,fresh.jpeg_bytes)<.018):
+                        await asyncio.sleep(.45)
+                        if self._cancel_event.is_set() or self._details:
+                            continue
+                        settled = await self._fresh_frame_provider(self._frame_seq+1)
+                        if settled is not None:
+                            fresh = settled
                     post_frame = self._store_captured_frame(fresh, f"after_step_{step}")
                 elif had_gui_action and (pull_initial or not (is_pure_wait and self._live_stream_frames)):
                     if is_pure_wait and not pull_initial:
@@ -1553,6 +1593,18 @@ class SkyDiveRuntime:
                         "(screen stream lagged behind your last action). Do NOT blindly repeat a toggle action "
                         "such as pressing space or clicking play/pause; emit `wait 600` and re-check first.\n"
                     )
+                if windows_turn and windows_turn.feedback and step_results:
+                    if any(not r.ok and (r.command.verb in ("type","pen","marker","label","clear") or "chưa nhận tiêu điểm" in (r.error or "")) for r in step_results):
+                        raise RuntimeError(next(r.error for r in step_results if not r.ok) or "Chưa xác nhận được nội dung nhập.")
+                    if any(r.command.verb in ("click","double_click") for r in step_results):
+                        unchanged = (not post_frame or not latest_attached or
+                            self._visual_diff_ratio(latest_attached.jpeg_bytes,post_frame.jpeg_bytes)<.012)
+                        if windows_turn.stalled(unchanged):
+                            await self.executor.execute(parse_action_line(
+                                'say "Chưa xác minh được thay đổi sau ba lần bấm. Mình dừng để tránh bấm lặp."'
+                            ),self._latest_frame)
+                            final_status="paused"
+                            break
                 marker_pt: tuple[int, int] | None = None
                 if post_frame is not None and had_gui_action and not is_pure_wait:
                     post_frame, marker_pt = self._annotate_pointer_marker(
@@ -1652,7 +1704,7 @@ class SkyDiveRuntime:
                     and not any_gui_executed_in_task
                     and not had_error
                     and not fast_escalated
-                    and (fast_emitted_done or (not had_gui_action and had_overlay))
+                    and (fast_emitted_done or (not had_gui_action and had_overlay and not (windows_turn and windows_turn.feedback)))
                 ):
                     needs_reflect = False
 

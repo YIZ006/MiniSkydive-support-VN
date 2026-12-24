@@ -973,6 +973,12 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     cfg.context.persistent_desktop_memory = False
     cfg.context.restore_recent_memory = False
     cfg.agent.device_target = "windows"
+    cfg.agent.separate_mouse = False
+    # The fake input test must never read or modify a real foreground editor.
+    from skydive_agent.actions import windows_access, windows_dialogs
+    monkeypatch.setattr(windows_access,"verified_edit",lambda *_:False)
+    monkeypatch.setattr(windows_dialogs,"save_filename",lambda *_:False)
+    monkeypatch.setattr(windows_dialogs,"_user",lambda:SimpleNamespace(GetForegroundWindow=lambda:101))
     cfg.agent.dry_run = False
     cfg.agent.post_action_settle_ms = 0
     cfg.agent.watch_max_edge = 1600
@@ -1001,6 +1007,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         max_edge=640,
         tk_module=tk_rec,
     )
+    # This fake records physical SendInput, not virtual PostMessage delivery.
+    win_client.executor.separate_mouse = False
     # 1. Verify overlay HWND received WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     style = fake_win.window_styles[101]
     assert (style & 0x00080000) and (style & 0x00000020) and (style & 0x00000080) and (style & 0x08000000)
