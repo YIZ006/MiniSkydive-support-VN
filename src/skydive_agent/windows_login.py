@@ -43,15 +43,29 @@ def configure(packaged, active):
                 pass
 
 
+def app_icon():
+    folder = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    return folder / "assets" / "MiniSkydive.ico"
+
+
+def identify_app():
+    """Group the settings and setup windows under Mini instead of Python."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YIZ006.MiniSkydive.VN")
+
+
 def brand(win, header=None):
     if not hasattr(win, "tk"):
         return
     import tkinter as tk
-    folder = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2])) / "assets"
+    icon = app_icon()
     try:
-        win.iconbitmap(str(folder / "MiniSkydive.ico"))
+        if win.master is None:
+            win.iconbitmap(default=str(icon))
+        win.iconbitmap(str(icon))
         if header is not None:
-            image = tk.PhotoImage(master=win, file=str(folder / "MiniSkydive.png"))
+            image = tk.PhotoImage(master=win, file=str(icon.with_suffix(".png")))
             win.brand_image = image.subsample(8)
             tk.Label(header, image=win.brand_image, bg=header.cget("bg"), bd=0).pack(side="left", padx=(0, 9))
     except (tk.TclError, OSError):

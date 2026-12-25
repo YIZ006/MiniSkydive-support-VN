@@ -94,6 +94,14 @@ From a checkout with the Windows dependencies, Silero VAD and PyInstaller instal
 
 ## Floating controls and follow-ups
 
+Biểu tượng MiniSkydive nằm trong vùng thông báo cạnh đồng hồ Windows. Nếu chưa thấy, mở danh sách biểu tượng ẩn bằng nút **∧**. Nhấp trái để ẩn hoặc hiện thanh, nhấp phải để mở **Cài đặt**. Bản mã nguồn vẫn dùng cửa sổ dòng lệnh riêng của Windows.
+
+Khi Mini đang chạy, nhấn **Ctrl + Alt + Space** để ẩn hoặc gọi lại thanh. Ẩn thanh giữ nguyên bản nháp, tác vụ và trạng thái mic. Muốn dừng tác vụ, nhấn **Esc**.
+
+Trong **Cài đặt → Giao diện → Gọi hoặc ẩn Mini**, bấm vào tổ hợp, nhấn phím mới rồi chọn **Lưu và áp dụng**. Dùng Ctrl hoặc Alt (có thể thêm Shift) với chữ cái, số, Space, Insert, Home, End, PageUp hoặc PageDown. Có thể dùng F1–F11 riêng. Esc hủy việc chọn phím. Nút **Mặc định** chọn lại Ctrl + Alt + Space. Nếu Windows từ chối phím mới, Mini giữ phím cũ. Khi khởi động, nếu phím đã lưu đang bận, Mini thử tạm Ctrl + Alt + Space rồi Ctrl + Alt + M. Menu chuột phải hiển thị phím đang dùng.
+
+Lần đầu thanh hiện trong ngày, Mini chào và giới thiệu ngắn các tính năng. Mini nhớ ngày theo giờ máy trong hồ sơ hiện tại. Nếu để ứng dụng chạy qua đêm, lời chào tiếp theo xuất hiện khi bạn gọi lại thanh vào ngày mới.
+
 Nhấn **Ctrl+,** khi thanh đang nhận phím để mở **Cài đặt**. Trong **Giao diện**, nhập cạnh dài và chất lượng JPEG rồi chọn **Lưu và áp dụng**. Trên màn hình 1920 × 1080, cạnh dài 1600 cho ảnh 1600 × 900. Nút **Theo màn hình** áp dụng ngay cạnh dài của màn hình chính (giới hạn 640–3840 px) và JPEG 75. Mini giữ tỉ lệ ảnh và không phóng to ảnh nhỏ. Nút này chỉ lưu hai thông số ảnh, giữ nguyên các thay đổi đang soạn ở mục khác và không chỉnh độ phân giải Windows.
 
 The source Windows client uses a fixed right-hand anchor, an animated translucent surface and a native text editor. Click the status to type, or right-click for **Thu gọn**, **Mở rộng**, **Cài đặt** and microphone controls. Drag horizontally along the top edge. Pulling down gives a little resistance and springs back on release. The blue flower sits above the voice status. Typing widens the field, then wraps up to five visible lines. Shift+Enter adds a line break. The right control stays inside the primary screen with room for the full input. Replies appear in order, with the latest seven lines visible.

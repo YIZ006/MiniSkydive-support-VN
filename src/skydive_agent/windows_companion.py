@@ -212,6 +212,10 @@ class FloatingCompanion:
         self.flow = CaptionFlow()
         self.cap_state = None
         self.editor_rect = None
+        self.shortcut = ""
+        self.shown = True
+        self.visibility = 0.
+        self.welcome = None
         self._dirty = True
         self._last_tick = self._dpi_check = self._stack_check = self.last_paint
         self.position()
@@ -289,6 +293,10 @@ class FloatingCompanion:
         c = self.client
         menu = c.tk.Menu(self.root, tearoff=False, font=self.font)
         menu.add_command(label="Nhập yêu cầu", command=self.edit)
+        if self.shortcut:
+            menu.add_command(label="Ẩn Mini", accelerator=self.shortcut, command=self.toggle)
+        else:
+            menu.add_command(label="Phím gọi Mini chưa khả dụng", state="disabled")
         menu.add_command(label="Xem lại ghi chú gần nhất", command=self.notes.replay,
                          state="normal" if self.notes.last else "disabled")
         menu.add_command(label="Ẩn ghi chú", command=self.notes.hide)
@@ -310,6 +318,36 @@ class FloatingCompanion:
         finally:
             menu.grab_release()
             menu.destroy()
+
+    def welcome_today(self):
+        if self.welcome and self.shown:
+            message = self.welcome.message(self.shortcut)
+            if message:
+                self.notes.add(message, remember=False)
+
+    def toggle(self):
+        self.shown = not self.shown
+        self.drag = self.hot = None
+        self.set_hover(False)
+        self._dirty = True
+        if self.shown:
+            self.root.deiconify()
+            self.canvas.itemconfigure("hit", state="normal")
+            if not self.client.task_active and not self.client.live_on:
+                self.focus_entry()
+                self._editor()
+                self.entry.focus_force()
+            self.welcome_today()
+        else:
+            self.canvas.itemconfigure("hit", state="hidden")
+            self.notes.hide()
+            self.popup.hide()
+            self.pointer_surface.hide()
+            self.cap_state = None
+            self.editor.withdraw()
+            self.editor_rect = None
+            self.editing = False
+            self.refresh()
 
     def collapse(self):
         self.folded = True
@@ -518,7 +556,7 @@ class FloatingCompanion:
 
     def _editor(self):
         sp = self.sp
-        if not self.editing and (not self.draft.get() or self.compact):
+        if not self.shown or (not self.editing and (not self.draft.get() or self.compact)):
             if self.editor_rect:
                 self.editor.withdraw()
                 self.editor_rect = None
@@ -540,7 +578,7 @@ class FloatingCompanion:
         self.editor_rect = rect
         opacity = smooth((self.width/self.sp(240)-.73)/.27)
         light = self.focus_light if self.editing and not self.draft.get() else 1.
-        alpha = max(.01,.96*opacity*light)
+        alpha = max(.01,.96*opacity*light*smooth((self.visibility-.78)/.22))
         if getattr(self,"_editor_opacity",None) != alpha:
             self.editor.attributes("-alpha",alpha)
             self._editor_opacity = alpha
@@ -623,6 +661,18 @@ class FloatingCompanion:
         self._show_composition()
         dt = min(.034, now-self._last_tick)
         self._last_tick = now
+        if self.shown:
+            self.visibility = min(1., self.visibility+dt/.34)
+        else:
+            self.visibility = max(0., self.visibility-dt/.30)
+        if not self.shown and self.visibility == 0:
+            if self.surface.visible:
+                self.surface.hide()
+                self.root.withdraw()
+            self._timer = self.root.after(32, self.animate)
+            return
+        if self.visibility != 1:
+            self._dirty = True
         if now-self._stack_check >= .20:
             self._stack_check = now
             self._check_stack()
@@ -657,11 +707,12 @@ class FloatingCompanion:
             if not self.editor_rect:
                 self._editor()
             self.last_paint = now
-            self._dirty = False
-        self._caption_tick(now)
-        self.notes.tick(now)
+            self._dirty = self.visibility < 1.
+        if self.shown:
+            self._caption_tick(now)
+            self.notes.tick(now)
         cost = time.perf_counter()-now
-        fast = changing or self.notes.animating or self.drag or self.rebound or self.flow.index < len(self.flow.parts)
+        fast = self.visibility < 1. or changing or self.notes.animating or self.drag or self.rebound or self.flow.index < len(self.flow.parts)
         self._timer = self.root.after(max(2,round((.016 if fast else .025)*1000-cost*1000)),self.animate)
 
     def render(self,now):
@@ -735,6 +786,12 @@ class FloatingCompanion:
                 circle.putalpha(mask(d,d,d/2))
                 paste(im,circle,x+pad,y+pad,self.hover_light*.94)
                 button(name,x,self.hover_light)
+        if self.visibility < 1:
+            from .windows_quick import droplet
+            layer = droplet(self.width,total,pad,self.h,self.visibility,now)
+            transition = Image.new("RGBA",im.size)
+            transition.alpha_composite(layer,(left,self.header))
+            im = Image.blend(transition,im,smooth((self.visibility-.78)/.22))
         self.surface.paint(im,self.x-pad,self.y-pad)
 
     def _bubble_xy(self,w,h):
@@ -767,6 +824,8 @@ class FloatingCompanion:
 
 
     def draw_pointer(self, x, y):
+        if not self.shown:
+            return
         # Keep the tip at the click coordinate. The compositor clips edges.
         size = self.sp(24)
         if self.pointer is None or self.pointer.width != size:

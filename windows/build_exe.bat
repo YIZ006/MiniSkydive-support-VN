@@ -18,13 +18,21 @@ if errorlevel 1 (
     )
     if errorlevel 1 exit /b 1
 )
+"%PY%" -c "import tkinter; tkinter.Tcl()"
+if errorlevel 1 (
+    echo [ERR] Tcl/Tk is unavailable. Check the Python installation and build permissions.
+    exit /b 1
+)
 if not defined MINISKYDIVE_BUILD_DIR set "MINISKYDIVE_BUILD_DIR=%CD%\dist\build\windows"
 if not defined MINISKYDIVE_DIST_DIR set "MINISKYDIVE_DIST_DIR=%CD%\dist"
 if not exist "%MINISKYDIVE_BUILD_DIR%" mkdir "%MINISKYDIVE_BUILD_DIR%"
 "%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /out:"%MINISKYDIVE_BUILD_DIR%\UpdateMini.exe" "windows\UpdateMini.cs"
 if errorlevel 1 exit /b 1
-set "ICON_ARG="
-if exist "assets\MiniSkydive.ico" set ICON_ARG=--icon="%CD%\assets\MiniSkydive.ico" --add-data="%CD%\assets\MiniSkydive.ico;assets" --add-data="%CD%\assets\MiniSkydive.png;assets"
+if not exist "assets\MiniSkydive.ico" exit /b 1
+if not exist "assets\MiniSkydive.png" exit /b 1
+"%PY%" windows\exe_version.py "%MINISKYDIVE_BUILD_DIR%\version.txt"
+if errorlevel 1 exit /b 1
+set ICON_ARG=--version-file="%MINISKYDIVE_BUILD_DIR%\version.txt" --icon="%CD%\assets\MiniSkydive.ico" --add-data="%CD%\assets\MiniSkydive.ico;assets" --add-data="%CD%\assets\MiniSkydive.png;assets"
 if not exist ".venv\Lib\site-packages\silero_vad\data\silero_vad.onnx" (
     echo Install silero-vad with --no-deps before building.
     exit /b 1
@@ -37,5 +45,7 @@ if exist "src\skydive_agent\miniskydive_native.dll" set NATIVE_ARG=--add-binary=
  --hidden-import _cffi_backend --exclude-module pytest --exclude-module torch --exclude-module matplotlib ^
  --distpath "%MINISKYDIVE_DIST_DIR%" --workpath "%MINISKYDIVE_BUILD_DIR%\obj" --specpath "%MINISKYDIVE_BUILD_DIR%" ^
  "%CD%\windows\miniskydive_win.py"
+if errorlevel 1 exit /b 1
+"%PY%" windows\verify_exe.py "%MINISKYDIVE_DIST_DIR%\MiniSkydive.exe"
 if errorlevel 1 exit /b 1
 echo [OK] %MINISKYDIVE_DIST_DIR%\MiniSkydive.exe

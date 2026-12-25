@@ -383,6 +383,8 @@ class MiniSkydiveWindowsClient:
         self.owns_backend = bool(owns_backend)
         saved_init = _load_saved_win_settings()
         self.start_compact = bool(saved_init.get("start_compact", False))
+        self.quick_key = None
+        self.preferred_key = saved_init.get("quick_key") or "Ctrl+Alt+Space"
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
@@ -412,7 +414,9 @@ class MiniSkydiveWindowsClient:
         self.companion = None
         if sys.platform == "win32" and hasattr(self.root, "tk"):
             from skydive_agent.windows_companion import FloatingCompanion
+            from skydive_agent.windows_login import brand
 
+            brand(self.root)
             self.companion = FloatingCompanion(self, TRANSPARENT_KEY)
             self.entry = self.companion.entry
             if self.start_compact:
@@ -809,6 +813,8 @@ class MiniSkydiveWindowsClient:
             prior.lift()
             return
         self._settings_window = win = tk.Toplevel(self.root)
+        from skydive_agent.windows_login import brand
+        brand(win)
         win.title("MiniSkydive · Cài đặt")
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
@@ -846,10 +852,30 @@ class MiniSkydiveWindowsClient:
         from skydive_agent.windows_provider_dialog import persist_changes
         changes = dict(changes)
         login = changes.pop("launch_login", None)
-        if changes or keys or remove:
-            payload = persist_changes(changes, keys, remove, _STANDALONE, _save_win_settings)
-        else:
-            payload = {}
+        requested = changes.get("quick_key")
+        candidate = None
+        if requested is not None:
+            from skydive_agent.windows_quick import QuickKey
+            if not self.quick_key or self.quick_key.name != requested:
+                candidate = QuickKey.reserve(self.ui_queue, requested)
+        try:
+            payload = (persist_changes(changes, keys, remove, _STANDALONE, _save_win_settings)
+                       if changes or keys or remove else {})
+            if requested is not None:
+                if candidate:
+                    if self.stop_flag.is_set():
+                        return True, ""
+                    previous = self.quick_key
+                    self.quick_key = candidate
+                    candidate.active = True
+                    candidate = None
+                    if previous:
+                        previous.close()
+                self.preferred_key = requested
+                self.ui_queue.put(("quick.changed", requested))
+        finally:
+            if candidate:
+                candidate.close()
         if "start_compact" in changes:
             self.start_compact = changes["start_compact"]
         if login is not None:
@@ -1083,7 +1109,28 @@ class MiniSkydiveWindowsClient:
                 kind, payload = self.ui_queue.get_nowait()
             except queue.Empty:
                 break
-            if kind == "disconnected":
+            if kind == "quick.ready":
+                self.companion.shortcut = payload
+                self.companion.welcome_today()
+                if not payload:
+                    self._show_caption("Chưa có phím gọi Mini. Chọn phím khác trong Cài đặt → Giao diện.")
+                elif payload != self.preferred_key:
+                    self._show_caption(f"Phím đã chọn không khả dụng. Tạm dùng {payload} để gọi Mini.")
+            elif kind == "tray.toggle":
+                self.companion.toggle()
+            elif kind == "tray.settings":
+                self._open_settings_dialog()
+            elif kind == "quick.changed":
+                self.companion.shortcut = payload
+            elif kind == "quick.toggle":
+                if payload is not self.quick_key:
+                    continue
+                dialog = getattr(self, "_settings_window", None)
+                record = getattr(dialog, "record_shortcut", None)
+                if record and dialog.winfo_exists() and record(self.companion.shortcut):
+                    continue
+                self.companion.toggle()
+            elif kind == "disconnected":
                 if not self._restore_after_drop and self.companion:
                     self._show_caption("Mất kết nối với dịch vụ Mini. Đang kết nối lại…")
                 self._restore_after_drop = True
@@ -1616,11 +1663,28 @@ class MiniSkydiveWindowsClient:
         net_thread = threading.Thread(target=lambda: asyncio.run(self._network_main()), daemon=True)
         net_thread.start()
         self.root.after(40, self._ui_tick)
+        tray = None
         if self.companion:
+            from skydive_agent.windows_tray import TrayIcon
+            tray = TrayIcon(self.companion.surface.owner, self.ui_queue)
             from skydive_agent.windows_updates import background
+            from skydive_agent.windows_quick import DailyWelcome, QuickKey
+            if _STANDALONE:
+                from skydive_agent.windows_setup import data_dir
+                marker = data_dir() / "welcome-day.txt"
+            else:
+                marker = _win_settings_path().with_suffix(".welcome-day.txt")
+            self.companion.welcome = DailyWelcome(marker)
+            self.quick_key = QuickKey(self.ui_queue, self.preferred_key)
             self.root.after(4500, lambda: background(self))
-        self.root.mainloop()
-        self.stop_flag.set()
+        try:
+            self.root.mainloop()
+        finally:
+            self.stop_flag.set()
+            if tray:
+                tray.close()
+            if self.quick_key:
+                self.quick_key.close()
 
 
 class _HeadlessTkStub:
@@ -1771,6 +1835,9 @@ def _frozen_startup() -> None:
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32" and "--local-brain" not in sys.argv:
+        from skydive_agent.windows_login import identify_app
+        identify_app()
     if getattr(sys, "frozen", False):
         _frozen_startup()
     main()

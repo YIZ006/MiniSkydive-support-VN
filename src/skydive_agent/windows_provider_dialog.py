@@ -247,14 +247,85 @@ def show_settings(client, win, config, device, online, standalone):
     update_speech()
     label(voice, "Để trống nếu giữ nguyên khóa. Bạn vẫn có thể gõ lệnh khi tắt mic.", wraplength=px(554)).pack(anchor="w", pady=px(10))
 
-    section(ui, "Ảnh màn hình gửi cho AI", "Cạnh dài giới hạn kích thước ảnh. Ảnh lớn và rõ hơn có thể làm tăng thời gian tải.")
-    screen = row(ui, 14)
+    from .windows_quick import DEFAULT_KEY, shortcut_name
+    active = getattr(getattr(client, "companion", None), "shortcut", "")
+    preferred = getattr(client, "preferred_key", DEFAULT_KEY)
+    original["quick_key"] = preferred
+    shortcut = fields["quick_key"] = tk.StringVar(value=preferred)
+    key_row = row(ui)
+    label(key_row, "Gọi hoặc ẩn Mini", 14, fg, True).pack(side="left")
+    recording = retry_key = False
+
+    def done_recording(name=None):
+        nonlocal recording, retry_key
+        recording = False
+        if name:
+            retry_key = name == preferred and active != preferred
+            shortcut.set(name)
+        key_button.configure(text=shortcut.get(), bg="#203b54", fg="#ace1ff")
+        if retry_key or shortcut.get() != original["quick_key"]:
+            hint = "Nhấn Lưu và áp dụng để đổi phím tắt."
+        elif not active:
+            hint = "Chưa đăng ký được phím. Bấm vào tổ hợp để chọn phím khác."
+        elif active != shortcut.get():
+            hint = f"Đang tạm dùng {active}. Bấm vào tổ hợp để đổi."
+        else:
+            hint = "Bấm vào tổ hợp để đổi phím tắt."
+        key_hint.configure(text=hint, fg=dim)
+
+    def start_recording():
+        nonlocal recording
+        if recording:
+            done_recording()
+            return
+        recording = True
+        key_button.focus_set()
+        key_button.configure(text="Nhấn phím mới…", bg="#2365c6", fg=fg)
+        key_hint.configure(text="Giữ Ctrl hoặc Alt rồi nhấn phím, hoặc dùng F1–F11. Esc để hủy.", fg=blue)
+
+    def record_current(name):
+        # Windows consumes WM_HOTKEY before Tk can see the active combo.
+        if recording:
+            done_recording(name)
+            return True
+        return False
+    win.record_shortcut = record_current
+
+    def capture_key(event):
+        if not recording:
+            return
+        vk = event.keycode
+        if vk == 27:
+            done_recording()
+        elif vk not in (16, 17, 18, 160, 161, 162, 163, 164, 165):
+            # Windows Tk reports Alt as Mod1 or the high Alt flag.
+            flags = (2 if event.state & 4 else 0) | (1 if event.state & 0x20008 else 0)
+            if event.state & 1:
+                flags |= 4
+            try:
+                done_recording(shortcut_name(vk, flags))
+            except ValueError as exc:
+                key_hint.configure(text=str(exc), fg="#ffbda6")
+        return "break"
+
+    button(key_row, "Mặc định", lambda: done_recording(DEFAULT_KEY)).pack(side="right")
+    key_button = button(key_row, "", start_recording)
+    key_button.configure(width=21)
+    key_button.pack(side="right", padx=px(8))
+    key_button.bind("<KeyPress>", capture_key)
+    key_button.bind("<FocusOut>", lambda _: done_recording() if recording else None)
+    key_button.bind("<Unmap>", lambda _: done_recording() if recording else None)
+    key_hint = label(ui, "", 12)
+    key_hint.pack(anchor="w", pady=(px(3), px(9)))
+    done_recording()
+    section(ui, "Ảnh màn hình gửi cho AI")
+    screen = row(ui, 6)
     size_label = label(screen, "", 14, blue, True)
     size_label.pack(side="left")
     def screen_info(width, height):
         size_label.configure(text=f"Màn hình chính  ·  {width} × {height} px")
     screen_info(client.screen_w, client.screen_h)
-    cols = row(ui, 12)
+    cols = row(ui, 6)
     for name, text, initial in (
         (CAPTURE[0], "Cạnh dài (640–3840 px)", capture.get("max_edge", client.max_edge)),
         (CAPTURE[1], "Chất lượng JPEG (30–95)", capture.get("jpeg_quality", client.jpeg_quality)),
@@ -264,7 +335,7 @@ def show_settings(client, win, config, device, online, standalone):
         label(col, text).pack(anchor="w", pady=(0, px(5)))
         field(col, name, initial)
     preview = label(ui, "", 13, green)
-    preview.pack(anchor="w", pady=(px(10), px(5)))
+    preview.pack(anchor="w", pady=(px(6), px(2)))
     def update_preview(*_):
         try:
             edge = int(fields[CAPTURE[0]].get())
@@ -277,10 +348,14 @@ def show_settings(client, win, config, device, online, standalone):
             preview.configure(text="Chọn cạnh dài từ 640 đến 3840 px.")
     fields[CAPTURE[0]].bind("<KeyRelease>", update_preview)
     update_preview()
-    label(ui, "Nút “Theo màn hình” áp dụng ngay kích thước màn hình chính (tối đa 3840 px) và JPEG 75.",
-          12, wraplength=px(555)).pack(anchor="w", pady=(0, px(10)))
-    label(ui, "Con trỏ ảo của Mini", 14, fg, True).pack(anchor="w", pady=(px(9), 0))
-    choices(ui, "virtual_cursor", "1" if client.virtual_cursor_enabled else "0", [("1", "Hiện"), ("0", "Ẩn")])
+    label(ui, "Theo màn hình áp dụng ngay cạnh dài tối đa 3840 px và JPEG 75.",
+          12, wraplength=px(555)).pack(anchor="w")
+    pointer_row = row(ui, 8)
+    label(pointer_row, "Con trỏ ảo của Mini", 14, fg, True).pack(side="left", padx=(0, px(18)))
+    pointer_choices = frame(pointer_row)
+    pointer_choices.pack(side="left")
+    choices(pointer_choices, "virtual_cursor", "1" if client.virtual_cursor_enabled else "0",
+            [("1", "Hiện"), ("0", "Ẩn")])
 
     separate = getattr(getattr(client, "executor", None), "separate_mouse", True)
     choices(ui, "separate_mouse", "1" if separate else "0",
@@ -322,7 +397,7 @@ def show_settings(client, win, config, device, online, standalone):
         button(actions, "Mở lại với quyền quản trị", elevate).pack(side="left", padx=px(8))
 
     def dirty():
-        return (str(save_button.cget("state")) == "disabled"
+        return (retry_key or str(save_button.cget("state")) == "disabled"
                 or any(widget.get() != original[k] for k, widget in fields.items())
                 or any(var.get() for var in removals.values()))
     client.update_dirty = dirty
@@ -330,6 +405,8 @@ def show_settings(client, win, config, device, online, standalone):
     def collect():
         values = {k: widget.get().strip() for k, widget in fields.items()}
         changed = {k: v for k, v in values.items() if v != original[k]}
+        if retry_key:
+            changed["quick_key"] = shortcut.get()
         keys = {name: changed.pop(name) for name in (*titles, "Deepgram") if name in changed}
         remove = {k for k, v in removals.items() if v.get()}
         if remove.intersection(keys):
@@ -365,6 +442,8 @@ def show_settings(client, win, config, device, online, standalone):
         return changed, keys, remove
 
     def apply(auto=False):
+        if recording:
+            done_recording()
         if getattr(client, "_updating", False):
             note.configure(text="Đang tải bản cập nhật.", fg=blue)
             return

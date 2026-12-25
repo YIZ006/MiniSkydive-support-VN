@@ -1,16 +1,27 @@
-# MiniSkydive-support-VN
+<img src="assets/MiniSkydive.png" width="72" height="72" alt="MiniSkydive VN">
+
+# MiniSkydive VN
+
+Trợ lý trên màn hình Windows 10/11 x64. Gõ yêu cầu hoặc nói tiếng Việt để mở ứng dụng, tìm tệp, đọc nội dung và đánh dấu trực tiếp trên màn hình.
+
+[**Tải MiniSkydive.exe**](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest/download/MiniSkydive.exe) · [Bản phát hành](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest) · [Hướng dẫn Windows](docs/windows.md)
+
+## Bắt đầu
+
+1. Lưu EXE trong thư mục có quyền ghi và mở trực tiếp. Python và bộ tăng tốc ảnh Rust đã được đóng gói. [Kiểm tra SHA-256](docs/windows.md) trước khi chạy.
+2. Nhập khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ thiết lập. Nếu muốn nói tiếng Việt, thêm khóa **Deepgram** rồi bật mic. Dịch vụ AI cần mạng và có thể tính phí theo tài khoản.
+3. Thử gõ “Mở Notepad” hoặc “Đánh dấu tiêu đề trên màn hình”. Nhấn **Esc** để dừng tác vụ.
+
+| Thao tác | Cách dùng |
+| --- | --- |
+| Gọi hoặc ẩn Mini | **Ctrl + Alt + Space** hoặc bấm trái biểu tượng Mini cạnh đồng hồ |
+| Đổi phím tắt | Bấm phải biểu tượng Mini → **Giao diện → Gọi hoặc ẩn Mini** |
+| Bật hoặc tắt mic | Bấm biểu tượng mic hoặc nhấn **Ctrl + D** khi thanh có focus |
+| Tự mở khi đăng nhập hoặc cập nhật | **Cài đặt → Khởi động** |
+
+Ẩn thanh giữ nguyên tác vụ, mic và bản nháp. Nếu Windows đang dùng phím tắt đã chọn, xem phím tạm trong menu chuột phải của thanh. [Hướng dẫn Sudoku và nhận tiếng Việt trực tiếp](docs/windows.md#sudoku-trên-màn-hình).
 
 > **Upstream & Reference:** Forked and customized for Windows 10/11 & Vietnamese from [**MiG-NJU/MiniSkydive**](https://github.com/MiG-NJU/MiniSkydive) ([Apache-2.0 License](LICENSE) · Paper [arXiv:2612.35593](https://arxiv.org/pdf/2612.35593)), with Windows companion UX, follow-up/stop safety, and screen guide design inspired by [**walidboulanouar/freefall**](https://github.com/walidboulanouar/freefall) (MIT).
-
-**MiniSkydive-support-VN** is a Windows 10/11 desktop voice-and-vision companion with native Vietnamese voice support, persistent multi-monitor screen annotations, local app/file launching, and an AI-ready 1-shot setup guide.
-
-## [Tải MiniSkydive VN cho Windows x64 (Releases)](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest)
-
-Tải [MiniSkydive.exe](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest/download/MiniSkydive.exe) về thư mục có quyền ghi và chạy trực tiếp. Từ v1.3.1, khi có bản mới chọn **Cài đặt → Khởi động → Cập nhật** để tải, thay tệp và mở lại. Bản cài đã gồm Python và dịch vụ chạy trên máy. Nhập ít nhất một khóa **Agnes AI**, **Gemini** hoặc **xKiro** trong cửa sổ tiếng Việt. Nhập thêm khóa **Deepgram** để dùng mic. Các dịch vụ AI cần kết nối mạng và có thể tính phí theo tài khoản.
-
-Bản EXE tích hợp Rust để thu nhỏ ảnh màn hình trên Windows x64. Mini tự dùng Pillow khi máy không hỗ trợ. Người dùng bản EXE không cần cài Rust. Xem [hướng dẫn cài đặt, kiểm tra SHA-256 và đo hiệu năng](docs/windows.md). Chỉ nhập khóa trong ứng dụng trên máy.
-
-Trong bản Windows, mở một bàn Sudoku 9×9 rõ nét rồi thử **Gợi ý Sudoku**, **Giải Sudoku một ô** hoặc **Giải Sudoku**. Giữ game ở phía trước. Nhấn Esc để dừng. [Cách dùng Sudoku và nhận tiếng Việt trực tiếp](docs/windows.md#sudoku-trên-màn-hình).
 
 ---
 

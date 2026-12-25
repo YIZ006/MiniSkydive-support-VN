@@ -47,7 +47,10 @@ def test_overlay_arrow_has_a_single_tip_no_ring_and_no_offset_jump():
     for scale in (1, 1.25, 1.5, 2):
         sp = lambda v: round(v*scale)
         surface = Mock()
-        companion = SimpleNamespace(pointer_surface=surface, sp=sp, pointer=None)
+        companion = SimpleNamespace(pointer_surface=surface, sp=sp, pointer=None, shown=False)
+        FloatingCompanion.draw_pointer(companion, 28, 147)
+        surface.paint.assert_not_called()
+        companion.shown = True
         FloatingCompanion.draw_pointer(companion, 28, 147)
         image = pointer_image(sp(24))
         surface.paint.assert_called_once_with(image, 28-sp(3), 147-sp(3))
