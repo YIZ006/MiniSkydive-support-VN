@@ -25,6 +25,14 @@ import httpx
 from ..config import LLMConfig, sanitize_api_token, sanitize_ascii_field
 
 
+class ProviderHTTPError(RuntimeError):
+    """Keep the status separate so routing never depends on response text."""
+
+    def __init__(self, operation: str, status_code: int, detail: str):
+        self.status_code = status_code
+        super().__init__(f"{operation} HTTP {status_code}: {detail}")
+
+
 class RateLimited(RuntimeError):
     """A provider rejected this request. Never include request headers or response bodies."""
 
@@ -290,7 +298,7 @@ class UnifiedDualModeLLM:
                         continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
-                        raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
+                        raise ProviderHTTPError('Fast action LLM', resp.status_code, body)
                     self._uploaded_img_keys.update(newly_sent)
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
@@ -363,7 +371,7 @@ class UnifiedDualModeLLM:
         assert resp is not None
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if resp.status_code >= 400:
-            raise RuntimeError(f"Reflection LLM HTTP {resp.status_code}: {resp.text[:300]}")
+            raise ProviderHTTPError('Reflection LLM', resp.status_code, resp.text[:300])
         data = resp.json()
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         self.last_usage = usage
@@ -421,7 +429,7 @@ class UnifiedDualModeLLM:
             resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
             RateLimited.check(resp)
             if resp.status_code >= 400:
-                raise RuntimeError(f"Prefill HTTP {resp.status_code}: {resp.text[:200]}")
+                raise ProviderHTTPError('Prefill', resp.status_code, resp.text[:200])
 
         fast_payload = self.build_fast_action_payload(req_msgs)
         fast_payload["stream"] = False

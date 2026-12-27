@@ -96,6 +96,7 @@ def configuration(profile, port):
     cfg.llm.model = saved.get("model", DEFAULT_MODEL)
     cfg.llm.api_key_value = saved.get("token", "")
     cfg.llm.api_key_cleared = not cfg.llm.api_key_value
+    cfg.llm.agnes_primary = bool(profile.get('Agnes'))
     cfg.asr.mode = saved.get("asr_mode", "deepgram")
     cfg.asr.endpoint = DEEPGRAM
     cfg.asr.language, cfg.asr.model = "vi", "nova-3"
@@ -176,7 +177,7 @@ def setup_dialog(parent=None):
 
     has_saved = any(profile.get(name) for name in PROVIDERS)
     if first:
-        intro = "Nhập ít nhất một khóa AI. Mini dùng Agnes để thao tác nhanh, Gemini để lập kế hoạch và xKiro khi quá tải."
+        intro = "Có khóa Agnes: Mini dùng Agnes cả khi lập kế hoạch. Khi lỗi tạm thời, xKiro có thể nhận ảnh và lịch sử, phát sinh phí."
     elif has_saved:
         intro = "Để trống để giữ khóa cũ. Đánh dấu Xóa nếu muốn gỡ khóa đã lưu."
     else:

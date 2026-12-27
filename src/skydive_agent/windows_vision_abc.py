@@ -13,6 +13,7 @@ from time import perf_counter
 import httpx
 
 from . import windows_model_probe as net, windows_vision_diagnostics as codec
+from .llm.provider_router import TEMPORARY_HTTP
 from . import windows_vision_scenes as scenes, windows_vision_ocr as ocr
 
 METHODS = {'A':'Tọa độ', 'B':'ID nút', 'C':'Tên + OCR'}
@@ -190,8 +191,8 @@ def _measure(profile,identifier,method,prepared):
     return row
 
 
-def run(profile, identifiers, selected, methods, stop, progress=None, *, offline=False, rates=None):
-    """One explicit request per provider/scene/method; no automatic retry or fallback."""
+def run(profile, identifiers, selected, methods, stop, progress=None, *, offline=False, rates=None, standby=None):
+    """Compare explicit targets or switch once to a separately consented standby."""
     available = {} if offline else dict(net.targets(profile))
     ids = tuple(dict.fromkeys(identifiers))
     selected = tuple(dict.fromkeys(selected))
@@ -199,6 +200,11 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
     if (type(offline) is not bool or not selected or not methods or not set(selected)<=set(scenes.SCENES) or
             not set(methods)<=set(METHODS) or not set(ids)<=set(available) or len(ids)>4 or offline!=bool(not ids)):
         raise ValueError('selection')
+    if standby is not None:
+        if (offline or len(ids)!=1 or not available[ids[0]].startswith('Agnes · ')
+                or not available.get(standby,'').startswith('xKiro · ')):
+            raise ValueError('standby')
+        ids += (standby,)
     rates = rates or {}
     for ident,pair in rates.items():
         if ident not in ids or len(pair)!=2 or any(type(v) not in (int,float) or not 0<=v<=1_000_000 for v in pair):
@@ -212,6 +218,11 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
         provider = available[ident].split(' · ',1)[0]
         report['routes'].append(dict(provider=provider if provider in PROVIDERS else 'Tùy chỉnh',trials=[],
                                      usd_per_million=list(rates[ident]) if ident in rates else None))
+    # In priority mode the first transient error transfers only the unfinished
+    # part of the batch. The failed request is counted separately for billing.
+    switched = False
+    if standby is not None:
+        report.update(planned=len(selected)*len(methods), standby='xKiro', switched=False)
     stopped=set()
     done=0
     def notify(text):
@@ -219,7 +230,8 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
             progress(text,done,len(selected) if offline else report['planned'])
     for i,scene_id in enumerate(selected):
         prepared=None
-        if not stop.is_set() and (offline or len(stopped)<len(ids)):
+        active = (ids[int(switched)],) if standby is not None else ids
+        if not stop.is_set() and (offline or any(key not in stopped for key in active)):
             notify('Chuẩn bị · '+TITLES[scene_id])
             try:
                 prepared=_prepare(scene_id,methods,stop)
@@ -232,8 +244,10 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
             continue
         # Rotate the first method across scenes to reduce fixed order effects.
         offset = i%len(methods)
-        for ident,route in zip(ids,report['routes']):
-            for method in methods[offset:]+methods[:offset]:
+        for method in methods[offset:]+methods[:offset]:
+            for ident,route in zip(ids,report['routes']):
+                if standby is not None and ident != ids[int(switched)]:
+                    continue
                 if stop.is_set():
                     row=dict(status='cancelled',attempted=False)
                 elif ident in stopped:
@@ -245,6 +259,11 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
                     row=_measure(profile,ident,method,prepared) if not stop.is_set() else dict(status='cancelled',attempted=False)
                     if row['status'] in STOP_ROUTE:
                         stopped.add(ident)
+                    if (standby is not None and not switched and not stop.is_set()
+                            and (row['status'] in ('network', 'timeout') or row.get('http_status') in TEMPORARY_HTTP)):
+                        switched = report['switched'] = True
+                        report['planned'] += 1
+                        report['routes'][1]['fallback_from'] = 'Agnes'
                 if row.get('attempted') and prepared:
                     row['local_ms']=prepared[0].get({'A':'direct_ms','B':'mark_ms','C':'ocr_ms'}[method],0)
                     row['combined_ms']=round(row['elapsed_ms']+row['local_ms'],2)
@@ -255,9 +274,12 @@ def run(profile, identifiers, selected, methods, stop, progress=None, *, offline
                 report['attempted']+=int(row['attempted'])
                 route['trials'].append(dict(row,method=method,scene=scene_id))
                 done+=1
+    if standby is not None and not switched:
+        report['routes'].pop()
     report.update(cancelled=stop.is_set(),duration_ms=round((perf_counter()-initial)*1000,2))
     for route in report['routes']:
-        route['totals']={m:summary([r for r in route['trials'] if r['method']==m]) for m in methods}
+        route['totals']={m:summary([r for r in route['trials'] if r['method']==m]) for m in methods
+                         if any(r['method']==m for r in route['trials'])}
     return report
 
 

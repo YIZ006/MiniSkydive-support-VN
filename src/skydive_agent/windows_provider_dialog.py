@@ -252,7 +252,8 @@ def show_settings(client, win, config, device, online, standalone):
 
     # --- Tab: Khóa AI ---
     section(ai, "Dịch vụ AI và thứ tự dự phòng" if route.get("enabled") else "Dịch vụ AI",
-            "Agnes ưu tiên thao tác nhanh, Gemini lập kế hoạch và xKiro dự phòng khi quá tải. Để trống để giữ khóa cũ."
+            ("Agnes chính cả khi lập kế hoạch. Khi lỗi tạm thời, xKiro có thể nhận ảnh và lịch sử, phát sinh phí. Để trống để giữ khóa cũ."
+             if route.get('agnes_primary') else "Agnes thao tác nhanh, Gemini lập kế hoạch, xKiro dự phòng. Để trống để giữ khóa cũ.")
             if route.get("enabled") else "Đang dùng địa chỉ riêng trong tab Nâng cao. Để trống để giữ khóa cũ.")
     titles = {}
     for idx, (provider, title) in enumerate((("Agnes", "Agnes AI"), ("Gemini", "Gemini"), ("xKiro", "xKiro"))):

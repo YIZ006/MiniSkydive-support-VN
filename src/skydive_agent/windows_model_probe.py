@@ -20,7 +20,10 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 
 from .llm.provider_router import AGNES, GEMINI, ORDER, XKIRO
-from . import windows_vision_diagnostics as vision, windows_vision_verify as verify
+from . import windows_vision_diagnostics as vision
+from .windows_distribution import DIAGNOSTICS
+if DIAGNOSTICS:
+    from . import windows_vision_verify as verify
 from .windows_setup import DEFAULT_MODEL, PROVIDERS, settings
 
 # Only ordinary versioned HTTPS cloud bases; never take a URL from the selection.
@@ -91,7 +94,7 @@ def _buttons(layout):
 
 
 def _fixture(extended=False, size=(768, 432), layout='classic'):
-    if size not in vision.SIZES or layout not in verify.LAYOUTS:
+    if size not in vision.SIZES or layout not in vision.LAYOUTS:
         raise ValueError('size')
     scale = size[0]/768
     def px(value):
@@ -137,7 +140,7 @@ async def _request(url, model, key, image, timing=None):
 
 
 async def _post_sample(url, model, key, image, timing, prompt):
-    """Shared one-shot transport for internally rendered, user-approved calibration PNGs."""
+    """One-shot transport for previewed, user-approved vision benchmark PNGs."""
     parts = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": image}}]
     payload = {"model": model, "messages": [{"role": "user", "content": parts}],
                "stream": False, "max_tokens": 512, "response_format": {"type": "json_object"}}
@@ -223,7 +226,7 @@ def _score(body, extended=False, *, size=(768, 432), diag=None, layout='classic'
 
 def probe(profile: dict, identifier: str, *, extended=False, size=(768, 432), layout='classic') -> dict:
     """Call synchronously on a worker after consent. Return only scores and fixed messages."""
-    if (size not in vision.SIZES or layout not in verify.LAYOUTS or
+    if (size not in vision.SIZES or layout not in vision.LAYOUTS or
             (not extended and (size != vision.SIZES[0] or layout != 'classic'))):
         raise ValueError('Kích thước ảnh không hợp lệ.')
     route = next((r for r in _routes(profile) if r[0] == identifier), None)
@@ -269,7 +272,7 @@ def probe(profile: dict, identifier: str, *, extended=False, size=(768, 432), la
         result.update({k:v for k,v in diag.items() if k != 'start'})
     result["elapsed_ms"] = round((perf_counter() - start) * 1000)
     result["summary"] += f" · {result['elapsed_ms']} ms"
-    if extended and result.get('points'):
+    if DIAGNOSTICS and extended and result.get('points'):
         # Separate local processing from provider latency. Never replace the raw AI score.
         started = perf_counter()
         try:
@@ -295,7 +298,7 @@ def benchmark(profile, identifiers, repeats, cancelled, progress=None, *, compar
         for i,size in enumerate(sizes):
             if cancelled.is_set():
                 break
-            layout = verify.LAYOUTS[i] if layouts else 'classic'
+            layout = vision.LAYOUTS[i] if layouts else 'classic'
             result = probe(profile, identifier, extended=True, size=size, layout=layout)
             result.update(size=list(size), layout=layout)
             rows.append(result)
@@ -342,7 +345,7 @@ def format_benchmark(data):
         for trial in row.get('trials', []):
             width, height = trial.get('size', vision.SIZES[0])
             lines.append(f"  {width}×{height} · {trial.get('layout','classic')} · {vision.describe(trial)} · {trial.get('elapsed_ms', '—')} ms")
-            if trial.get('local'):
+            if DIAGNOSTICS and trial.get('local'):
                 lines.append('    ' + verify.describe(trial['local']))
         if ident == data.get('recommendation'):
             lines.append('Nhanh nhất trong nhóm đạt 3/3 trên mẫu này. Không tự đổi dịch vụ; kết quả có thể thay đổi.')

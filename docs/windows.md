@@ -1,5 +1,11 @@
 # MiniSkydive for Windows 10/11 (x64)
 
+## Bản người dùng và bản chẩn đoán
+
+`windows\build_exe.bat` mặc định đóng gói bản người dùng. Không có lệnh `--vision-*`, `--calibration-demo`, nút xuất báo cáo, xem dữ liệu đo thô hoặc phản hồi lỗi dành cho thử nghiệm. Vẫn có `--calibrate`, hiệu chuẩn thích nghi, bài kiểm tra AI tự chọn và cảnh báo khi dự đoán không đạt. Hồ sơ mới không giữ từng ảnh đo, điểm bấm hoặc câu trả lời AI. Dữ liệu cũ và lịch sử phiên không tự bị xóa. Bản này khó điều tra lỗi chi tiết hơn; việc bỏ chức năng xuất báo cáo không sửa được lỗi dự đoán của AI.
+
+Các phần dưới về Vision, demo, **Xem chi tiết**, **Báo bấm sai** và **Xuất báo cáo** chỉ dành cho mã nguồn hoặc `windows\build_exe.bat --diagnostics`. Bản chẩn đoán mặc định nằm riêng tại `dist\diagnostics`; không phát hành bản này. Trình kiểm tra gói từ chối module chẩn đoán trong bản người dùng. Hai bản vẫn dùng chung hồ sơ Windows, không nên chạy đồng thời.
+
 ## Chạy và cập nhật MiniSkydive VN
 
 1. Tải [MiniSkydive.exe](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest/download/MiniSkydive.exe) vào thư mục có quyền ghi. EXE chưa ký số. Đối chiếu kết quả `Get-FileHash .\MiniSkydive.exe -Algorithm SHA256` với mã SHA-256 trong Assets của bản phát hành.
@@ -14,15 +20,28 @@ Bản cài lưu cấu hình bằng Windows DPAPI tại `%LOCALAPPDATA%\MiniSkydi
 
 Từ v1.3.1, trong **Cài đặt → Khởi động**, chọn **Cập nhật** khi có bản mới. Lưu thay đổi, xử lý bản nháp và chú thích trước. Mini kiểm tra SHA-256 do GitHub cung cấp, đóng phiên, thay đúng tệp EXE đang chạy rồi mở lại. Nếu không thể cập nhật, dùng liên kết tải ở trên. Bản chạy từ mã nguồn vẫn cập nhật qua Git.
 
+## Vision v5 · Thử trên ảnh thật, không thực thi
+
+Mở `Thu-anh-that.bat` hoặc `MiniSkydive.exe --vision-real`. Đây là trình thử độc lập: không chạy trợ lý, điều khiển chuột, tự cập nhật cấu hình hay gọi AI khi mở.
+
+1. Mở một ảnh tĩnh (PNG, JPEG, BMP, WebP, tối đa 32 MiB và 24 triệu pixel) hoặc đồng ý chụp một lần sau 4 giây rồi chuyển sang cửa sổ cần thử. Chụp vùng nhìn thấy, kể cả phần bị cửa sổ nổi che; ảnh bảo vệ có thể trống. Không chụp dữ liệu nhạy cảm. UIA chỉ có cho cửa sổ đang mở: tối đa 512 điều khiển, không lấy giá trị ô nhập, có thể thiếu hoặc cũ khi giao diện thay đổi. Không so sánh trên cửa sổ đổi nhanh.
+2. Kéo để che vùng riêng tư, rồi **Quét cục bộ · 0 API**. Chọn **Xem 1:1** và kiểm tra cả khi bật/tắt ID. Ảnh được đưa về 1280 × 720 giữ tỷ lệ, thêm lề; vùng che được tô đen, không tự phát hiện bí mật. Ảnh gốc nằm trong RAM để hoàn tác. Tối đa 80 ID từ UIA, vùng nút, chữ và biểu tượng. Bộ dò có thể nhầm trang trí với nút hoặc bỏ sót chi tiết nhỏ. OCR Windows en-US dễ đọc sai tiếng Việt; cần PowerShell/WinRT. Nhập nguyên văn nhãn rồi chọn **Tìm chữ bằng UIA và OCR** để kiểm tra cục bộ; tên trùng không tự chọn.
+3. Chọn **Khoanh nút đúng** rồi kéo khung làm đáp án (không gửi đi). Nhập mục tiêu bằng lời. B mặc định gửi ảnh có ID cho Agnes; chọn thêm C để gửi riêng ảnh không ID và tìm nhãn 1–3 từ bằng OCR, đối chiếu với tên UIA trên máy (UIA-C). Nếu thiếu ID chỉ có thể chạy C khi có chữ. Ảnh chưa che hết và câu mục tiêu có thể được dịch vụ lưu. Kiểm tra tên người nhận ở hộp xác nhận. Với xKiro dự phòng, khi Agnes lỗi tạm thời thì chuyển lượt lỗi và phần còn lại đúng một lần, tổng tối đa 2 yêu cầu cho B hoặc 3 cho B+C. Có thể tính phí cả hai; Esc dừng sau yêu cầu đang gửi, không thu hồi dữ liệu. Không thử lại vì sai nhãn hoặc chọn sai ID.
+4. Chọn từng dòng kết quả rồi **Đúng** hoặc **Sai** trước khi chuyển ảnh/bài thử. **Xuất JSON** lưu tất cả lượt trong phiên (`miniskydive.vision/5`). Đích là khung do người dùng khoanh, `target_ids` cho biết ID có tâm trong khung. `inside` và `error_px` dùng tọa độ ảnh xem trước 1280 × 720, không phải tọa độ desktop. `vote` là đánh giá riêng của người dùng. `evaluated` chỉ tính các điểm có khung, không bao gồm trường hợp không có điểm; đọc cả lỗi và số yêu cầu. File không mã hóa có thông tin hình học, thời gian, số token và tên dịch vụ; không chứa ảnh, đường dẫn, tên cửa sổ, mục tiêu dạng chữ, văn bản OCR/UIA, khóa hay phản hồi thô. Chưa đủ để kết luận độ an toàn khi bấm thật.
+
+## Windows EXE · Agnes chính, xKiro dự phòng
+
+Với cấu hình HTTP mặc định có khóa Agnes lúc khởi động, Mini dùng Agnes cho cả thao tác, phân loại và lập kế hoạch; không chuyển sang Gemini. xKiro chỉ nhận yêu cầu khi Agnes quá hạn mức (kể cả trong thời gian chờ), hết giờ, lỗi kết nối tạm thời hoặc HTTP 408/500/502/503/504 trước khi phát lệnh. Không phát lại lệnh đã bắt đầu, không chuyển khi sai khóa. Sau lỗi tạm thời, yêu cầu tiếp theo thử Agnes trước nếu hết thời gian chờ. Không có xKiro hoặc cả hai cùng lỗi thì tác vụ có thể dừng. Ảnh, nội dung và lịch sử có thể tới cả hai dịch vụ; phí và độ trễ có thể tăng. Khởi động lại sau khi thêm hoặc gỡ khóa Agnes. Không thay khóa đã lưu, máy chủ riêng, Realtime, bản chạy từ mã nguồn hoặc hồ sơ chưa có Agnes. Phần chọn dịch vụ để thử AI riêng không thay đổi chính sách điều khiển này.
+
 ## Vision v4 · So sánh tọa độ, ID và tên nút
 
-Mở `MiniSkydive.exe --vision-abc` hoặc `So-sanh-ABC.bat`. Đây là phép đo riêng, không mở phiên điều khiển, không chụp màn hình, không bấm hoặc lưu đè hồ sơ. Mặc định bật đủ A/B/C, chỉ một ảnh, chưa chọn dịch vụ nào. **Kiểm tra cục bộ · 0 API** kiểm tra cả năm ảnh bằng đáp án sẵn có, không phải điểm AI. Bài thử dùng hình minh họa trình duyệt, quản lý tệp, cài đặt, biểu mẫu, menu chuột phải với nút tiếng Anh; không kiểm chứng mọi ứng dụng hay giao diện tiếng Việt.
+Mở `MiniSkydive.exe --vision-abc` hoặc `So-sanh-ABC.bat`. Đây là phép đo riêng, không mở phiên điều khiển, không chụp màn hình, không bấm hoặc lưu đè hồ sơ. Mặc định bật đủ A/B/C, chỉ một ảnh và chọn Agnes nếu đã cấu hình. Khi có cả hai khóa, ô **xKiro chỉ dự phòng cho Agnes** bật sẵn. Có thể bỏ chọn để không gửi sang xKiro. Chọn thêm dịch vụ so sánh riêng sẽ tắt chế độ dự phòng; đọc danh sách và giới hạn trước khi xác nhận. **Kiểm tra cục bộ · 0 API** kiểm tra cả năm ảnh bằng đáp án sẵn có, không phải điểm AI. Bài thử dùng hình minh họa trình duyệt, quản lý tệp, cài đặt, biểu mẫu, menu chuột phải với nút tiếng Anh; không kiểm chứng mọi ứng dụng hay giao diện tiếng Việt.
 
 - A: AI trả pixel `(x,y)` trên PNG gốc 1280×720. Không chỉnh tọa độ tự động.
 - B: Mini tìm các dải màu từ pixel và gắn ID; AI chọn ID và Mini lấy tâm vùng. Có thể bỏ sót nút không viền, ảnh nén, chữ bị che hoặc gắn nhầm vùng trang trí.
 - C: AI đọc tên trên cùng PNG gốc với A, Mini dùng Windows OCR en-US ngoại tuyến qua PowerShell trên ảnh trong RAM. Với ảnh quá nửa số pixel tối, Mini tách chữ sáng bằng độ tương phản cục bộ, có thể làm mất chữ tối. Không dùng nhãn chuẩn để tìm thay cho AI. Tra khớp duy nhất sau chuẩn hóa chữ và khoảng trắng; chữ trùng hay thiếu đều không sinh tọa độ. Tâm chữ có thể lệch tâm nút. Thiếu OCR, PowerShell bị chặn hoặc OCR không đọc được từ nào sẽ bỏ qua C trước khi gửi. Nếu có từ nhưng không khớp tên nút, báo cáo ghi riêng lỗi tìm tên và `label_correct`.
 
-Cùng mục tiêu cho từng phương pháp; không gửi đáp án. Cả ba phương pháp dùng tối đa 3 yêu cầu mỗi ảnh và cấu hình đã chọn, tối đa 15 khi đo đủ 5 ảnh. Chi phí/quota có thể tăng, thời gian chờ đọc là 15 giây (Gemini 30). Lỗi mạng/HTTP/hết giờ dừng riêng cấu hình; Esc không thu hồi yêu cầu đang chạy. Không thử lại, không tự chuyển dịch vụ. Đọc kỹ hộp thoại trước khi gửi. Mỗi phương pháp chỉ một lượt mỗi ảnh, thứ tự được xoay vòng, không tự xếp hạng nếu số lượt khác nhau.
+Cùng mục tiêu cho từng phương pháp; không gửi đáp án. Cả ba phương pháp dùng tối đa 3 yêu cầu mỗi ảnh và cấu hình đã chọn, tối đa 15 khi đo đủ 5 ảnh. Chi phí/quota có thể tăng, thời gian chờ đọc là 15 giây (Gemini 30). Lỗi mạng/HTTP/hết giờ dừng riêng cấu hình; Esc không thu hồi yêu cầu đang chạy. Chỉ khi đã xác nhận dự phòng, lỗi kết nối, hết giờ hoặc HTTP 408/429/500/502/503/504 của Agnes mới chuyển lượt đó và phần còn lại sang xKiro một lần, không lặp các lượt đã hoàn thành. Tối đa 16 thay vì 15 yêu cầu khi thử cả 5 ảnh. Đổi dịch vụ có thể tốn thêm phí, làm chậm và khiến hai nhóm kết quả không còn so sánh ngang nhau. Chọn sai nút, sai định dạng, lỗi khóa hoặc bấm dừng không kích hoạt dự phòng. Mỗi phương pháp chỉ một lượt mỗi ảnh, thứ tự được xoay vòng, không tự xếp hạng nếu số lượt khác nhau.
 
 **Xuất báo cáo** trước khi đóng hoặc thử lại. JSON `miniskydive.vision/4` khác với hiệu chuẩn v3: `local` là đo ID và OCR một lần mỗi ảnh; `routes[].trials` ghi điểm, trạng thái, mã lỗi, độ trễ và token; `totals` tách từng phương pháp. Đúng = trong hộp đích (phải/dưới không tính), C cần đúng nhãn; gần tâm = đúng và cách tâm tối đa 16 px gốc. Độ trễ `combined_ms` cộng thời gian cục bộ như khi chạy độc lập; khi đo chung tài nguyên được dùng lại, nên không cộng các dòng để tính thời gian thực. Giá USD trên một triệu token do bạn nhập, không bắt buộc. Chỉ ước tính các lượt có đủ token vào/ra, không bao gồm cache, phụ phí hoặc chính sách tính ảnh riêng. Tệp không mã hóa chứa thời gian, nhà cung cấp, số liệu và đơn giá, không chứa ảnh, khóa, URL hoặc nội dung trả lời thô. TXT là bản tóm tắt; chức năng xem lại JSON cũ chỉ hỗ trợ báo cáo v2/v3.
 
@@ -55,6 +74,15 @@ Cùng mục tiêu cho từng phương pháp; không gửi đáp án. Cả ba ph�
 6. **Xác minh → Xem chi tiết** trước khi lưu. Môi trường Windows chỉ đọc, các lớp phủ có thể được nhận nhầm. Nếu chọn chỉnh thời gian chờ, Mini áp dụng mức chờ tối thiểu theo nhóm ứng dụng cho yêu cầu ảnh mới sau thao tác chuột. Không tự đổi phương thức điều khiển, không bật DOM/API. Khi vùng đích đổi ít nhất 3 lần trong 10 lần gửi hoặc dừng vì thay đổi, tăng chờ 50 ms, tối đa 450 ms. Có thể chậm hơn. Trong **Hiệu chuẩn…** có thể báo bấm sai trong 2 phút, hoàn tác chờ hoặc tắt điều chỉnh trong phiên. Chỉ giữ số đếm, độ trễ và nhóm ứng dụng trong RAM đến khi thoát, không xem lệnh đã gửi là bấm đúng.
 
 **Xuất báo cáo:** Bấm **Xuất báo cáo** ở màn hình kết quả, kiểm tra bổ sung, khi phép đo bị dừng hoặc trong **Xem chi tiết**. Chọn JSON để xem số liệu từng lượt hoặc TXT để đọc tóm tắt. Demo cũng cho xuất thủ công nhưng không lưu hồ sơ. Xuất trước khi thử lại: mỗi lần thử thay kết quả cũ của phép đo đó, hồ sơ cũ không thể khôi phục các điểm chưa từng ghi. Không cần gọi thêm AI. Phép đo chuột dùng pixel vật lý desktop, lấy sai số lớn nhất giữa hai trục; dự đoán AI dùng khoảng cách Euclid quy về PNG 768×432, không được thực thi. `check_ms` tính cả thời gian chờ vòng lặp giao diện, không phải độ trễ phần cứng. JSON không kèm ảnh, khóa, địa chỉ dịch vụ hay phản hồi thô. Cả hai định dạng là tệp không mã hóa, có thể tiết lộ thông số máy, tên dịch vụ AI đã thử và thời gian đo; kiểm tra trước khi chia sẻ. Lưu hồ sơ mới cũng giữ số liệu từng đích, có thể tăng dung lượng hồ sơ.
+
+### Hiệu chuẩn nhận diện trong lần mở đầu
+
+Ở **Tiêu chuẩn** và **Chuyên sâu**, ngay sau bước đo chất lượng ảnh và trước lưới tọa độ, chọn **Bắt đầu đo** hoặc **Bỏ qua**. Mức Nhanh không chạy bước này. Với hồ sơ cũ, dùng `--calibrate` để thử; không cần xóa dữ liệu. Mục **Máy có ít biểu tượng** dùng mẫu 3 ứng dụng và kiểm chứng trên desktop một cột. Mini dựng mẫu theo DPI và tỉ lệ thu nhỏ của màn hình chính, mã hóa JPEG bằng đường chụp của ứng dụng. Mẫu có giới hạn kích thước, không phải bản sao màn hình thật. Không gọi AI trong bước này.
+
+- Thử cân bằng trước; khi thiếu điểm thử bố cục thưa, khi thừa thử lọc chặt. Tối đa ba cấu hình. Nếu cần, lượt cuối có thể đề xuất ảnh lớn hơn (trừ cấu hình thủ công hoặc hạn chế tài nguyên), gây chậm và tăng chi phí gửi AI. Lọc thưa có thể nhầm thanh công cụ; lọc chặt có thể bỏ sót đối tượng. Không có đảm bảo cho icon tự do, taskbar ẩn, nền trong suốt hoặc nhiều DPI.
+- Đạt khi đúng cạnh thanh, mỗi nhóm desktop/ứng dụng/khay khớp ít nhất 90% và không dư điểm. Đồng hồ tính là một vùng khay. Kiểm chứng cấu hình đã chọn trên mẫu khác về giao diện, vị trí thanh và bố cục; không dùng kết quả kiểm chứng để thử tiếp. Thiếu dữ liệu hoặc kiểm chứng thất bại giữ cấu hình ban đầu. Xem `shell.rounds` và `shell.validation` trong báo cáo; đây không phải tỉ lệ chọn đúng của AI.
+- **Thử màn hình thật…** chỉ có trong thiết lập thật khi đã qua mẫu. Xác nhận riêng để ẩn Mini và chụp màn hình chính một lần sau 4 giây. Dọn nội dung riêng tư trước: thông báo có thể lọt vào ảnh. Ảnh không gửi mạng, không ghi vào hồ sơ hoặc báo cáo. Chọn **Sai hoặc thiếu** để loại đề xuất. **Dùng đề xuất** vẫn phải qua lưới, bảng thử và **Lưu và mở Mini**. Chế độ demo không lưu và không có bước chụp bổ sung này.
+- Phiên điều khiển dùng kích thước và JPEG đã lưu; không tự chuyển điểm dò thành lệnh. Bộ dò đã xác minh cũng ưu tiên ID desktop/taskbar trong `--vision-real` cho **tệp ảnh không có vùng che, đúng kích thước màn hình chính và hồ sơ còn khớp**. Ảnh có vùng che hoặc ảnh chụp cửa sổ dùng bộ dò thông thường để không phân tích bản gốc chưa che. Không gỡ vùng che chứa dữ liệu riêng tư. Cùng kích thước vẫn có thể là ảnh máy khác. Không tự sửa tọa độ, hạ ngưỡng, gọi lại AI hoặc lặp chuột thật.
 
 **Chạy lại:** Cài đặt → Giao diện → Hiệu chuẩn… → Hiệu chuẩn lại ở lần mở Mini tiếp theo, hoặc `MiniSkydive.exe --calibrate`. Khi mở, Mini kiểm tra hồ sơ, độ phân giải, DPI hệ thống, khung desktop ảo, số màn hình và cấu hình JPEG. Thay đổi khi đang chạy có thể buộc phải mở lại Mini. Chỉ điều khiển từ ảnh màn hình chính, kể cả khi đã đo màn hình phụ. **Khôi phục hồ sơ trước** dùng lại một bản đã xác minh phù hợp bố cục từ lần mở kế tiếp, không khôi phục khóa AI hay Windows. Không thể khôi phục bản khác phiên bản hoặc khi chưa lưu hai lần với cùng bố cục. Nếu đo thất bại, **Mở • khóa click** không phải chế độ chỉ đọc: bàn phím và các thao tác khác vẫn có thể chạy.
 
@@ -210,6 +238,32 @@ Right-click the floating bar and choose **Cài đặt → Khóa AI** to enter or
 
 Missing keys are skipped. A 429 pauses that provider for the Retry-After interval, or 60 seconds by default. Each new request starts at the first available provider. A partially streamed command is never replayed. Other errors such as an invalid key are reported directly. To use only the original HTTP configuration, set `MINISKYDIVE_AUTO_ROUTE=0` before launch. Custom endpoints, Realtime and the separate Agnes trial retain their own behavior.
 
+
+### Offline desktop and taskbar geometry trial
+
+This is a separate reviewer, not a change to the live assistant or Vision v5. Run
+`python scripts/check_shell_layouts.py --csv shell-layouts.csv` from the repository
+root to measure synthetic layouts. The first 14 cases were used during development;
+the five challenge configurations reuse the same renderer and are not real PCs.
+Each point can match one graphic rectangle, excluding captions and clock text.
+The clock therefore counts as an extra tray point. `hidden` in `found` means
+no bar was detected, not proof that one is hidden. The scale column describes
+the renderer, not tested Windows DPI virtualization. Timings exclude image loading.
+
+For manual trials run `python windows/vision_shell_check.py` with `src` on
+`PYTHONPATH`, or build separately with `python -m PyInstaller --onefile --windowed
+--noupx --name MiniSkydive-Shell-Check --paths src --specpath dist/build/shell-check
+--workpath dist/build/shell-check/obj --distpath dist/shell-check windows/vision_shell_check.py`.
+Use an original single-monitor screenshot, review false and missing marks, then
+export one JSON per image. The report includes geometry, processing time and manual
+annotations but no image bytes or source filename. Positions can expose layout;
+inspect before sharing. Geometry alone cannot reproduce visual errors. Unsigned
+builds may be blocked. Do not disable Windows protections to run them.
+
+Grid detection requires repeated rows and columns; taskbar detection requires at
+least four regularly spaced apps and a visible boundary. Sparse layouts, transparency,
+compression and repeated UI patterns can cause misses or false positives. Candidate
+regions can share a function. Image positions are not validated input coordinates.
 
 ### Interpreting local event logs
 

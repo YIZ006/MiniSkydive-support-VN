@@ -8,10 +8,9 @@ import math
 import numpy as np
 from PIL import Image
 
-from .windows_vision_diagnostics import SIZES
+from .windows_vision_diagnostics import SIZES, LAYOUTS
 
 NAMES = ('blue', 'green')
-LAYOUTS = ('classic', 'reverse', 'compact')
 UNITS = {'pixel':'pixel', 'xy1000':'X,Y / 1000', 'x1000':'X / 1000', 'y1000':'Y / 1000'}
 STATES = {'unique':'Một giả thuyết khớp', 'ambiguous':'Nhiều cách quy đổi cùng khớp',
           'no_match':'Không có cách quy đổi khớp cả hai nút', 'unverified':'Thiếu điểm, sai nhãn hoặc đoán thêm nút',

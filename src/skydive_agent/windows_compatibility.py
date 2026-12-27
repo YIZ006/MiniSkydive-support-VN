@@ -38,6 +38,7 @@ def show(parent, record, load, save, *, timing=None, restore=None):
     import tkinter as tk
     from tkinter import messagebox
     from .windows_calibration import MODES, LEVELS, show_details
+    from .windows_distribution import DIAGNOSTICS
     from .windows_login import brand
     from .windows_theme import (
         BG, ERROR, GREEN_TEXT, INK, MONO_FONT, MUTED, RULE, SURFACE, UI_FONT,
@@ -86,7 +87,10 @@ def show(parent, record, load, save, *, timing=None, restore=None):
         level = LEVELS.get(record.get('level'))
         row('Mức thiết lập', level[0] if level else MODES.get(record['mode'], record['mode']))
         row('Đường chụp', method, mono=True)
-        row('Ảnh gửi AI', f"{spec['edge']} px, JPEG {spec['quality']}", mono=True)
+        from .windows_shell_calibration import active, NAMES
+        choice = active(record)
+        extra = ' · ' + NAMES[choice['mode']] if choice else ''
+        row('Ảnh gửi AI', f"{spec['edge']} px, JPEG {spec['quality']}" + extra, mono=True)
         row('Sai số ánh xạ', f"{record['error']:.2f} px", color=GREEN_TEXT, mono=True)
         checks = record.get('tests', {})
         if isinstance(checks, dict) and isinstance(checks.get('actions'), dict):
@@ -108,7 +112,11 @@ def show(parent, record, load, save, *, timing=None, restore=None):
                 status.config(text='Không ghi được hồ sơ Mini.', fg=ERROR)
         tools = tk.Frame(body, bg=BG)
         tools.pack(fill='x', pady=(px(10), 0))
-        make_button(tk, tools, 'Xem chi tiết', inspect, px).pack(side='left')
+        if DIAGNOSTICS:
+            make_button(tk, tools, 'Xem chi tiết', inspect, px).pack(side='left')
+        if isinstance(checks.get('ai'), dict) and checks['ai'].get('ok') is False:
+            status_text = 'AI chưa đạt bài thử. Tọa độ dự đoán có thể sai.'
+            text(body, status_text, color=ERROR, wraplength=px(460)).pack(anchor='w')
         if restore:
             make_button(tk, tools, 'Khôi phục hồ sơ trước', revert, px).pack(side='right')
         if timing and timing.enabled:
@@ -124,7 +132,8 @@ def show(parent, record, load, save, *, timing=None, restore=None):
                 status.config(text='Đã tắt và xóa thống kê trong phiên này.')
             actions = tk.Frame(body, bg=BG)
             actions.pack(fill='x', pady=(px(6),0))
-            for name, fn in [('Báo bấm sai', report_miss), ('Hoàn tác chờ', reset_wait), ('Tắt trong phiên', stop_adaptation)]:
+            feedback = [('Báo bấm sai', report_miss)] if DIAGNOSTICS else []
+            for name, fn in feedback + [('Hoàn tác chờ', reset_wait), ('Tắt trong phiên', stop_adaptation)]:
                 make_button(tk, actions, name, fn, px).pack(side='left',expand=True,fill='x',padx=px(2))
     else:
         text(body, 'Chưa có hồ sơ hiệu chuẩn hợp lệ trong phiên này.', 13, MUTED, wraplength=px(460)).pack(fill='x', pady=(0, px(8)))

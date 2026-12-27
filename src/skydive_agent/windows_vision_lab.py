@@ -67,6 +67,8 @@ def text_report(report):
            'Đúng = nằm trong vùng đích. Gần tâm = đúng và lệch không quá 16 px. Mẫu số gồm cả lượt bị bỏ qua.',
            'Thời gian yêu cầu tính riêng, gồm cả lỗi. Thời gian dò cục bộ bên dưới chỉ đo một lần cho mỗi ảnh.',
            '', 'KIỂM TRA VÙNG VÀ OCR']
+    if report.get('standby'):
+        lines.insert(3, 'Agnes chính · xKiro dự phòng: ' + ('đã chuyển' if report['switched'] else 'không dùng'))
     for item in report['local']:
         lines.append(f"{abc.TITLES[item['scene']]}: {local_line(item)}")
     for route in report['routes']:
@@ -129,7 +131,11 @@ class Lab:
         self.selected=tk.StringVar(root,value=abc.scenes.SCENES[0])
         self.all_scenes=tk.BooleanVar(root,value=False)
         self.marked=tk.BooleanVar(root,value=False)
-        self.providers={ident:tk.BooleanVar(root,value=False) for ident,_ in self.routes}
+        named={label.split(' · ',1)[0]:ident for ident,label in self.routes}
+        self.primary=named.get('Agnes')
+        self.backup=named.get('xKiro') if self.primary else None
+        self.use_backup=tk.BooleanVar(root,value=bool(self.backup))
+        self.providers={ident:tk.BooleanVar(root,value=ident==self.primary) for ident,_ in self.routes}
         self.methods={m:tk.BooleanVar(root,value=True) for m in abc.METHODS}
         self.setup()
 
@@ -219,7 +225,12 @@ class Lab:
         scroll.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True)
         pane=self.frame(canvas,box['bg']);canvas.create_window((0,0),window=pane,anchor='nw')
         pane.bind('<Configure>',lambda _:canvas.configure(scrollregion=canvas.bbox('all')))
+        if self.backup:
+            self.backup_check=self.check(pane,'xKiro chỉ dự phòng cho Agnes',self.use_backup)
+            self.backup_check.pack(fill='x',pady=p(4))
         for ident,label in self.routes:
+            if ident==self.backup:
+                label='So sánh riêng: '+label
             self.check(pane,label,self.providers[ident]).pack(fill='x',pady=p(5))
         if not self.routes:
             self.label(pane,'Chưa có cấu hình tương thích. Vẫn có thể kiểm tra bộ dò cục bộ.',13,False,MUTED,wraplength=p(270)).pack()
@@ -230,9 +241,16 @@ class Lab:
         if self.routes:self.button(self.footer,'Đơn giá tùy chọn',self.prices).pack(side='right',padx=p(8))
         self.count();self.draw()
 
+    def standby(self,ids):
+        return self.backup if ids==[self.primary] and self.use_backup.get() else None
+
     def count(self):
-        n=sum(v.get() for v in self.providers.values())*sum(v.get() for v in self.methods.values())*(5 if self.all_scenes.get() else 1)
-        self.counter.config(text=f'Tối đa {n} yêu cầu AI')
+        ids=[k for k,v in self.providers.items() if v.get()]
+        if self.backup:
+            self.backup_check.config(state='normal' if ids==[self.primary] else 'disabled')
+        n=len(ids)*sum(v.get() for v in self.methods.values())*(5 if self.all_scenes.get() else 1)
+        caption=f'{n} lượt Agnes · tối đa {n+1} nếu lỗi' if n and self.standby(ids) else f'Tối đa {n} yêu cầu AI'
+        self.counter.config(text=caption)
         self.status.config(text='Cục bộ: kiểm tra ID và OCR trên cả 5 ảnh với đáp án có sẵn, không chấm AI. Thử AI có thể tính phí; Mini không thực thi kết quả.')
 
     def prices(self):
@@ -267,11 +285,15 @@ class Lab:
         keys=list(abc.scenes.SCENES) if offline or self.all_scenes.get() else [self.selected.get()]
         methods=['B','C'] if offline else [k for k,v in self.methods.items() if v.get()]
         ids=[] if offline else [k for k,v in self.providers.items() if v.get()]
+        standby=None if offline else self.standby(ids)
         if not offline:
             if not ids or not methods:
                 self.status.config(text='Hãy chọn ít nhất một phương pháp và một dịch vụ. Chưa gửi yêu cầu.');return
             count=len(keys)*len(methods)*len(ids)
             labels='\n'.join(n for ident,n in self.routes if ident in ids)
+            if standby:
+                count+=1
+                labels+='\nDự phòng: '+dict(self.routes)[standby]+'\nNếu Agnes lỗi tạm thời, xKiro nhận lượt lỗi và phần còn lại. Có thể tốn phí ở cả hai dịch vụ.'
             names=', '.join(abc.TITLES[k] for k in keys)
             if not messagebox.askokcancel('Xác nhận thử AI',f'{labels}\n\n{names} · {", ".join(methods)}\nTối đa {count} yêu cầu có thể tính phí. Chỉ gửi PNG mẫu 1280×720 và mục tiêu thử. Không chụp màn hình, không bấm. Dừng không thu hồi các yêu cầu đã gửi.',parent=self.root,default='cancel'):
                 return
@@ -281,12 +303,13 @@ class Lab:
         self.label(self.page,'Kiểm tra cục bộ' if offline else 'So sánh AI trên ảnh mẫu',22,True).pack(pady=p(48))
         self.status=self.label(self.page,'Chuẩn bị ảnh…',16);self.status.pack(pady=p(15))
         self.bar=ttk.Progressbar(self.page,length=p(610),mode='determinate');self.bar.pack(pady=p(12))
-        self.label(self.page,'Không bấm thật. Lỗi mạng, HTTP hoặc hết giờ sẽ dừng riêng dịch vụ đó.\nEsc dừng sau tác vụ đang chạy. Không thử lại tự động.',14,False,MUTED).pack(pady=p(20))
+        note='Agnes chính · chỉ chuyển một lần sang xKiro nếu lỗi tạm thời.' if standby else 'Lỗi mạng, HTTP hoặc hết giờ sẽ dừng riêng dịch vụ đó.'
+        self.label(self.page,note+'\nKhông bấm thật. Esc dừng sau tác vụ đang chạy.',14,False,MUTED).pack(pady=p(20))
         self.button(self.page,'Dừng sau lượt này',self.halt).pack()
-        rates={k:self.rates[k] for k in ids if k in self.rates}
+        rates={k:v for k,v in self.rates.items() if k in ids or k==standby}
         def work():
             try:
-                report=abc.run(self.profile,ids,keys,methods,self.stop,lambda *args:self.queue.put(('progress',args)),offline=offline,rates=rates)
+                report=abc.run(self.profile,ids,keys,methods,self.stop,lambda *args:self.queue.put(('progress',args)),offline=offline,rates=rates,standby=standby)
             except Exception:
                 report=None
             self.queue.put(('done',report))
@@ -347,7 +370,8 @@ class Lab:
             self.label(self.right,'Viền đen: đích. Vòng màu: vị trí dự đoán. Xem chi tiết để kiểm tra lỗi và chi phí.',12,False,MUTED,wraplength=p(298)).pack(fill='x',pady=p(6))
             self.switch()
         self.draw()
-        self.status.config(text=('Đã dừng · ' if report['cancelled'] else '')+f"{report['attempted']}/{report['planned']} yêu cầu AI · {report['duration_ms']/1000:.1f} s. Xuất trước khi thử lại hoặc đóng. Không thay cấu hình điều khiển Mini.")
+        route_note='Đã chuyển sang xKiro · ' if report.get('switched') else ''
+        self.status.config(text=('Đã dừng · ' if report['cancelled'] else '')+route_note+f"{report['attempted']}/{report['planned']} yêu cầu AI · {report['duration_ms']/1000:.1f} s. Xuất trước khi thử lại hoặc đóng. Không thay cấu hình điều khiển Mini.")
         self.button(self.footer,'Đóng',self.close).pack(side='left')
         self.button(self.footer,'Thử lại',self.setup).pack(side='left',padx=p(8))
         self.button(self.footer,'Xuất báo cáo',self.export,True).pack(side='right')

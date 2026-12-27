@@ -179,3 +179,82 @@ def test_xkiro_keys_are_separate(monkeypatch, tmp_path):
     keys.save_key("Agnes", "sk-example-value")
     assert keys.read_key("xKiro") == "sk-xt-example-value"
     assert keys.read_key("Agnes") == "sk-example-value"
+
+
+def test_windows_agnes_policy_all_paths(monkeypatch):
+    from skydive_agent.windows_setup import configuration
+
+    async def exercise(model, calls, keys):
+        cfg = configuration({**keys, 'Gemini': 'test-gemini'}, 12345).llm
+        assert cfg.agnes_primary and not configuration({'Gemini':'test-gemini'}, 12345).llm.agnes_primary
+        model.base.cfg.agnes_primary = cfg.agnes_primary
+        assert [p['name'] for p in model.status()['providers']] == ['Agnes', 'xKiro']
+        await stream(model)
+        await model.classify_turn([])
+        await model.reflect_deep([])
+        await model.reflect_low_thinking([])
+        assert calls == ['Agnes'] * 4
+    run_case(monkeypatch, lambda n, data, i: success(data), exercise)
+
+
+@pytest.mark.parametrize('failure', [408, 429, 500, 502, 503, 504, 'timeout', 'connect'])
+@pytest.mark.parametrize('method', ['stream', 'reflect_deep', 'classify_turn'])
+def test_agnes_backup_once_and_recovers(monkeypatch, failure, method):
+    def handle(name, data, n):
+        if n > 1:
+            return success(data)
+        if failure == 'timeout':
+            raise httpx.ReadTimeout('test')
+        if failure == 'connect':
+            raise httpx.ConnectError('test')
+        return httpx.Response(failure)
+
+    async def exercise(model, calls, keys):
+        model.base.cfg.agnes_primary = True
+        if method == 'stream':
+            await stream(model)
+        else:
+            await getattr(model, method)([])
+        assert calls == ['Agnes', 'xKiro']
+        if failure == 429:
+            await stream(model.for_session('child'))
+            assert calls[-1] == 'xKiro'
+            model.limits.until.clear()
+        await stream(model)
+        assert calls[-1] == 'Agnes'
+    run_case(monkeypatch, handle, exercise)
+
+
+@pytest.mark.parametrize('status', [401, 403, 404, 422])
+def test_agnes_no_switch_on_configuration_error(monkeypatch, status):
+    async def exercise(model, calls, keys):
+        model.base.cfg.agnes_primary = True
+        with pytest.raises(RuntimeError, match=str(status)):
+            await model.reflect_deep([])
+        assert calls == ['Agnes']
+    run_case(monkeypatch, lambda *_: httpx.Response(status), exercise)
+
+
+def test_agnes_no_replay_after_partial_timeout(monkeypatch):
+    class Partial(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"click 1 2"}}]}\n\n'
+            raise httpx.ReadTimeout('test')
+
+    async def exercise(model, calls, keys):
+        model.base.cfg.agnes_primary = True
+        seen = []
+        with pytest.raises(httpx.ReadTimeout):
+            async for part in model.stream_fast_action([]):
+                seen.append(part)
+        assert seen == ['click 1 2'] and calls == ['Agnes']
+    run_case(monkeypatch, lambda *_: httpx.Response(200, stream=Partial()), exercise)
+
+
+def test_agnes_no_backup_key_preserves_error(monkeypatch):
+    async def exercise(model, calls, keys):
+        model.base.cfg.agnes_primary = True
+        with pytest.raises(RuntimeError, match='503'):
+            await stream(model)
+        assert calls == ['Agnes']
+    run_case(monkeypatch, lambda *_: httpx.Response(503), exercise, xkiro=False)

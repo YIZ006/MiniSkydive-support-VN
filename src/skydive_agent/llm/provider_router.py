@@ -7,13 +7,18 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator
 
-from .client import LLMCallResult, RateLimited, UnifiedDualModeLLM
+import httpx
+
+from .client import LLMCallResult, ProviderHTTPError, RateLimited, UnifiedDualModeLLM
 from .provider_keys import read_key
 
 AGNES = "https://apihub.agnes-ai.com/v1"
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
 XKIRO = "https://api.xkiro.com/v1"
 ORDER = ("Agnes", "Gemini", "xKiro")
+AGNES_ORDER = ("Agnes", "xKiro")
+TEMPORARY_HTTP = (408, 429, 500, 502, 503, 504)
+_TRANSIENT_ERRORS = (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError)
 Messages = list[dict[str, Any]]
 
 
@@ -76,13 +81,30 @@ class ProviderRouter:
     def _key(self, name: str) -> str:
         return (self.base.cfg.api_key() or "") if name == "Gemini" else read_key(name)
 
+    def _order(self, deep=False):
+        if self.enabled and self.base.cfg.agnes_primary:
+            return AGNES_ORDER
+        return ("Gemini", "Agnes", "xKiro") if deep else ORDER
+
+    def _can_switch(self, name, exc):
+        if name != 'Agnes' or not self.base.cfg.agnes_primary:
+            return False
+        if isinstance(exc, httpx.HTTPStatusError):
+            temporary = exc.response.status_code in TEMPORARY_HTTP
+        elif isinstance(exc, ProviderHTTPError):
+            temporary = exc.status_code in TEMPORARY_HTTP
+        else:
+            temporary = isinstance(exc, _TRANSIENT_ERRORS)
+        return temporary and not self.limits.wait('xKiro') and bool(self._key('xKiro'))
+
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "agnes_primary": self.enabled and self.base.cfg.agnes_primary,
             "last": self.limits.last,
             "providers": [
                 {"name": name, "configured": bool(self._key(name)), "retry_in": self.limits.wait(name)}
-                for name in ORDER
+                for name in self._order()
             ],
         }
 
@@ -91,7 +113,7 @@ class ProviderRouter:
             yield "Custom", self.base, messages
             return
         messages = _screen_budget(messages)
-        for name in (("Gemini", "Agnes", "xKiro") if deep else ORDER):
+        for name in self._order(deep):
             if self.limits.wait(name):
                 continue
             key = self._key(name)
@@ -118,7 +140,7 @@ class ProviderRouter:
             yield name, client, messages
 
     def _unavailable(self) -> RuntimeError:
-        waits = [self.limits.wait(n) for n in ORDER if self._key(n)]
+        waits = [self.limits.wait(n) for n in self._order() if self._key(n)]
         if not waits:
             return RuntimeError("Chưa có khóa AI. Mở Cài đặt → Khóa AI trên thanh nổi.")
         missing = " Chưa có khóa xKiro." if not self._key("xKiro") else ""
@@ -142,6 +164,9 @@ class ProviderRouter:
                 if started:
                     # The executor may already have clicked or typed. Never replay it.
                     raise
+            except (ProviderHTTPError, httpx.HTTPError) as exc:
+                if started or not self._can_switch(name, exc):
+                    raise
         raise self._unavailable()
 
     async def _call(self, method: str, messages: Messages, *, deep=False):
@@ -155,12 +180,11 @@ class ProviderRouter:
                 if name == "Custom":
                     raise
                 self.limits.pause(name, exc.seconds)
-            except RuntimeError as exc:
-                # A retired or unavailable planner model must not stall the task.
-                if not (deep and name == "Gemini" and str(exc).startswith(
-                        ("Reflection LLM HTTP 404:", "Reflection LLM HTTP 503:"))):
+            except (ProviderHTTPError, httpx.HTTPError) as exc:
+                legacy_planner = (deep and name == 'Gemini' and isinstance(exc, ProviderHTTPError)
+                                  and exc.status_code in (404, 503))
+                if not legacy_planner and not self._can_switch(name, exc):
                     raise
-                print("[AI] Planner unavailable, using fallback", flush=True)
         raise self._unavailable()
 
     async def classify_turn(self, messages: Messages) -> str:

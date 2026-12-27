@@ -158,6 +158,25 @@ def _ai(data):
                 reference_size=[768,432], tolerance_px=_TOLERANCE, routes=routes)
 
 
+def _shell(data):
+    from .windows_shell_calibration import NAMES, STATES, GROUPS
+    if not isinstance(data, dict):
+        return None
+    def clean(row):
+        sample = _fields(row, 'edge quality side_ok elapsed_ms')
+        sample['mode'] = _choice(row.get('mode'), NAMES)
+        for group in GROUPS:
+            sample[group] = _fields(row.get(group, {}), 'hits total extra') if isinstance(row.get(group), dict) else {}
+        return sample
+    rows = data.get('rounds')
+    result = dict(_fields(data, 'version applied sparse'), status=_choice(data.get('status'), STATES),
+                  review=_choice(data.get('review'), ('not_run','confirmed','rejected')),
+                  rounds=[clean(row) for row in rows[:3] if isinstance(row,dict)] if isinstance(rows,list) else [])
+    if isinstance(data.get('validation'), dict):
+        result['validation'] = clean(data['validation'])
+    return result
+
+
 def build(record):
     spec, tests = record.get('signature', {}), record.get('tests', {})
     display = spec.get('display', [])
@@ -171,6 +190,7 @@ def build(record):
         monitors=[_fields(m, 'width height left top dpi_pct refresh_hz hdr primary') for m in record.get('monitors', [])],
         hardware=_fields(record.get('hardware', {}), 'cores threads ram_mb ram_free_mb load_pct encode_ms parallel_speedup'),
         screens=[_screen(item) for item in record.get('measurements', [])],
+        shell=_shell(record.get('shell')),
         image_samples=[_fields(item, 'edge quality bytes encode_ms mae score detail_px text_threshold_px similar_delta')
                        for item in image.get('samples', [])],
         actions=_actions(tests['actions']) if 'actions' in tests else None,
@@ -207,6 +227,9 @@ def summary(report):
         lines.append(f"Màn {i}: {g.get('count')} điểm × {g.get('passes')} lượt · lệch tối đa {g.get('max_error_px')} px · chọn {screen['backend']}")
         for name, stat in screen['stats'].items():
             lines.append(f"  {name}: trung vị {stat.get('median_ms')} ms · chậm nhất {stat.get('max_ms')} ms")
+    if report.get('shell'):
+        from .windows_shell_calibration import describe
+        lines.extend(describe(report['shell']))
     action = report['actions']
     if action:
         lines.append('\nBẢNG THỬ · ' + str(action.get('total', '—')) + ' đích/vòng')

@@ -135,3 +135,58 @@ def test_abc_standalone(monkeypatch):
     monkeypatch.setattr(app,'enable_windows_dpi_awareness',lambda:None);monkeypatch.setattr(app,'_prepare_calibration',fail)
     monkeypatch.setattr(windows_setup,'save_profile',fail);monkeypatch.setattr(sys,'argv',['MiniSkydive.exe','--vision-abc'])
     app.main();show.assert_called_once_with(PROFILE);fail.assert_not_called()
+
+
+PRIORITY = {**PROFILE, 'xKiro':'dummy-backup'}
+
+
+def priority_run(stop=None, backup='xKiro'):
+    ids={label.split(' · ')[0]:k for k,label in a.net.targets(PRIORITY)}
+    return a.run(PRIORITY,[ids['Agnes']],['browser'],'ABC',stop or threading.Event(),standby=ids[backup])
+
+
+@pytest.mark.parametrize('first', [envelope(None),envelope({'x':0,'y':0}),envelope('invalid')])
+def test_standby_does_not_repeat_valid_or_bad_predictions(transport, first):
+    calls,replies=transport
+    replies.extend([first,envelope(3),envelope('Download')])
+    report=priority_run()
+    assert not report['switched'] and report['attempted']==report['planned']==len(calls)==3
+    assert [r['provider'] for r in report['routes']]==['Agnes']
+    assert all(str(c.url).startswith(a.net.AGNES) for c in calls)
+    assert 'không dùng' in lab.text_report(report)
+
+
+@pytest.mark.parametrize('failure',[429,503,httpx.ReadTimeout('timeout'),httpx.ConnectError('connect')])
+def test_standby_transfers_only_unfinished_requests(transport,failure):
+    calls,replies=transport
+    replies.extend([envelope(None),failure,envelope(3),envelope('Download')])
+    report=priority_run()
+    assert report['switched'] and report['planned']==report['attempted']==4
+    assert [str(c.url).removesuffix('/chat/completions') for c in calls]==[a.net.AGNES]*2+[a.net.XKIRO]*2
+    assert [t['method'] for t in report['routes'][1]['trials']]==['B','C']
+    assert report['routes'][1]['fallback_from']=='Agnes' and 'đã chuyển' in lab.text_report(report)
+    assert 'dummy-backup' not in json.dumps(report)
+
+
+@pytest.mark.parametrize('error',[401,403,404,302])
+def test_standby_no_switch_on_permanent_failure(transport,error):
+    calls,replies=transport;replies.append(error)
+    report=priority_run()
+    assert not report['switched'] and len(calls)==1
+
+
+def test_standby_consent_and_cancellation(transport,monkeypatch):
+    with pytest.raises(ValueError,match='standby'):
+        priority_run(backup='Gemini')
+    stop=threading.Event()
+    async def cancel(*args):
+        stop.set();return 503,None
+    monkeypatch.setattr(a.net,'_post_sample',cancel)
+    report=priority_run(stop)
+    assert report['cancelled'] and not report['switched'] and report['attempted']==1
+
+
+def test_both_failed_stop_without_loop(transport):
+    calls,replies=transport;replies.extend([503,503]);report=priority_run()
+    assert report['switched'] and len(calls)==2
+    assert [r['status'] for r in report['routes'][1]['trials']]==['http','skipped','skipped']

@@ -11,6 +11,7 @@ from PIL import Image
 from .actions.windows_executor import map_windows_coords
 from .windows_calibration_grid import capture_monitor_frame
 from .windows_mouse_probe import EXTRA
+from .windows_distribution import DIAGNOSTICS
 from .windows_theme import BG, INK, GREEN, MUTED, RULE, UI_FONT, make_button, ui_scale, center_window
 
 
@@ -162,7 +163,7 @@ def start(parent, count, on_done, on_progress=None, *, quality=75, physical_only
         result = dict(rounds=rounds, total=count, ok=not reason, cancelled=bool(reason),
                       samples=samples, board_bounds=bounds, jpeg_quality=quality,
                       duration_ms=round(1000*(time.monotonic()-started)))
-        if reason:
+        if reason and DIAGNOSTICS:
             from .windows_calibration_report import stop_code
             result.update(stop_phase=phase, stop_code=stop_code(reason), stop_round=key)
         if physical_only:
@@ -343,7 +344,8 @@ def start(parent, count, on_done, on_progress=None, *, quality=75, physical_only
         left, top_y, w, h = bounds
         expected = left+x, top_y+y
         sample = dict(round=key, index=index+1, verb=verb, expected=expected, radius_px=radius, ok=None)
-        samples.append(sample)
+        if DIAGNOSTICS:
+            samples.append(sample)
         executor.guard(expected)
         if layout != display():
             return finish('Bố cục màn hình đã thay đổi.')

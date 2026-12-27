@@ -5,6 +5,7 @@ import json
 import re
 
 SIZES = ((768, 432), (1280, 720), (1920, 1080))
+LAYOUTS = ('classic', 'reverse', 'compact')
 STAGES = ('request', 'headers', 'body', 'envelope', 'content', 'schema', 'score')
 FORMATS = ('json', 'fenced', 'text_part', 'text_part_fenced')
 FINISH = ('stop', 'length', 'content_filter', 'tool_calls', 'function_call', 'other')

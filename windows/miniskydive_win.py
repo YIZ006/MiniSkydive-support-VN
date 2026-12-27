@@ -43,10 +43,11 @@ from skydive_agent.actions.windows_executor import (
 from skydive_agent.api.skydive_session import resample_pcm16
 from skydive_agent.types import ScreenFrame
 from skydive_agent.windows_desktop import FrameGate, ScreenSource
+from skydive_agent.windows_distribution import DIAGNOSTICS, compact as compact_calibration
 
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-_TRACE_UI = os.getenv("MINISKYDIVE_UI_TRACE") == "1"
+_TRACE_UI = DIAGNOSTICS and os.getenv("MINISKYDIVE_UI_TRACE") == "1"
 UIPI_NOTICE = (
     "Windows đã chặn thao tác vì cửa sổ này có quyền cao hơn Mini (UIPI). "
     "Bạn có thể tự thao tác trong cửa sổ đó."
@@ -1868,6 +1869,8 @@ def _restore_calibration():
     changes = dict(calibration.capture_settings(previous), recalibrate=False)
     if not calibration.valid_profile(previous, calibration.signature(changes)):
         return False
+    if not DIAGNOSTICS:
+        previous = compact_calibration(previous)
     if _STANDALONE:
         save_profile(dict(update_settings(current, changes), calibration=previous, previous_calibration={}))
     else:
@@ -1889,6 +1892,11 @@ def _prepare_calibration(force=False):
         nonlocal record
         changes = dict(calibration.capture_settings(result), recalibrate=False)
         previous = record if calibration.valid_profile(record, spec) else {}
+        if not DIAGNOSTICS:
+            result = compact_calibration(result)
+            previous = compact_calibration(previous)
+            if not calibration.valid_profile(result, result['signature']):
+                raise ValueError('Không xác minh được hồ sơ đã rút gọn.')
         if _STANDALONE:
             current = load_profile()
             if not current or current != profile:
@@ -1920,12 +1928,21 @@ def main() -> None:
     ap.add_argument("--max-edge", type=int, default=1280)
     ap.add_argument("--owns-backend", action="store_true", help="Shut down launcher-spawned local backend on Quit if no other sessions are active")
     ap.add_argument('--calibrate', action='store_true')
-    modes = ap.add_mutually_exclusive_group()
-    modes.add_argument('--calibration-demo', action='store_true')
-    modes.add_argument('--vision-abc', action='store_true', help='Compare coordinates, marked identifiers and offline OCR on synthetic PNGs')
-    modes.add_argument('--vision-preview', action='store_true', help='Offline PNG samples and local JSON replay')
-    modes.add_argument('--vision-test', action='store_true', help='Opt-in sample-only AI diagnostics; no desktop session')
+    ap.set_defaults(calibration_demo=False, vision_real=False, vision_abc=False, vision_preview=False, vision_test=False)
+    if DIAGNOSTICS:
+        modes = ap.add_mutually_exclusive_group()
+        modes.add_argument('--calibration-demo', action='store_true')
+        modes.add_argument('--vision-real', action='store_true', help='Review a still image or an opt-in window snapshot without executing actions')
+        modes.add_argument('--vision-abc', action='store_true', help='Compare coordinates, marked identifiers and offline OCR on synthetic PNGs')
+        modes.add_argument('--vision-preview', action='store_true', help='Offline PNG samples and local JSON replay')
+        modes.add_argument('--vision-test', action='store_true', help='Opt-in sample-only AI diagnostics; no desktop session')
     args = ap.parse_args()
+    if args.vision_real:
+        from skydive_agent import windows_vision_review
+        from skydive_agent.windows_setup import load_profile
+        enable_windows_dpi_awareness()
+        windows_vision_review.show(load_profile())
+        return
     if args.vision_abc:
         from skydive_agent import windows_vision_lab
         from skydive_agent.windows_setup import load_profile

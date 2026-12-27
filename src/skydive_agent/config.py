@@ -66,6 +66,7 @@ class LLMConfig:
     reflect_max_tokens: int = 6144
     reflect_reasoning_effort: str = "low"
     reflect_effort_int: int | None = 25
+    agnes_primary: bool = False  # Opt-in routing policy for the Windows HTTP companion.
 
     def api_key(self) -> str | None:
         if self.api_key_cleared:

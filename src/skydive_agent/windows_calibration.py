@@ -5,8 +5,11 @@ import ctypes
 import threading
 import queue
 import time
-from . import windows_action_probe as actions_probe
-from .windows_calibration_report import export as export_report
+from . import windows_action_probe as actions_probe, windows_shell_calibration as shell_test
+from .windows_distribution import DIAGNOSTICS
+if DIAGNOSTICS:
+    from .windows_calibration_report import export as export_report
+    from . import windows_vision_preview as preview
 from .actions.windows_executor import (enable_windows_dpi_awareness,
     get_windows_primary_bounds, get_windows_virtual_bounds)
 from .windows_theme import (
@@ -15,7 +18,7 @@ from .windows_theme import (
 )
 from . import windows_calibration_grid as grid
 from . import windows_hardware_probe as machine, windows_image_probe as image_probe
-from . import windows_app_profiles as apps, windows_model_probe as models, windows_vision_preview as preview
+from . import windows_app_profiles as apps, windows_model_probe as models
 from .windows_capture_probe import benchmark
 
 LEVELS = {'quick': ('Nhanh', 9, 10), 'standard': ('Tiêu chuẩn', 25, 50), 'advanced': ('Chuyên sâu', 81, 100)}
@@ -109,6 +112,12 @@ def valid_profile(record, spec):
             return False
     if measurements[0].get('stats') != stats or measurements[0].get('backend') != backend:
         return False
+    if 'shell' in record:
+        shell = record['shell']
+        if not isinstance(shell, dict) or shell.get('status') not in tuple(shell_test.STATES):
+            return False
+        if (shell['status'] == 'verified' or shell.get('applied')) and not shell_test.active(record):
+            return False
     return True
 
 
@@ -132,6 +141,8 @@ def verify_display():
 
 
 def details(record):
+    if not DIAGNOSTICS:
+        return []
     lines = []
     if record.get('hardware'):
         lines.extend(machine.format_hardware(record['hardware']))
@@ -139,19 +150,25 @@ def details(record):
         lines.extend(grid.format_monitors(record['monitors'], record.get('virtual')))
     for i, result in enumerate(record.get('measurements', []), 1):
         g = result['grid']
+        if 'drift_note' not in g:
+            lines.append(f"Màn {i} · {g['count']} điểm × {g['passes']} lượt · lệch tối đa {g['max_error_px']:.2f} px")
+            continue
         lines.append(f"Màn {i} · {g['count']} điểm × 3 lượt · TB {g['mean_error_px']:.2f} px · cạnh/góc tối đa {g['edge_corner_max_error_px']:.2f} px · giữa {g['center_max_error_px']:.2f} px")
         lines.append(g['drift_note'])
         for name, row in result['stats'].items():
             lines.append(f"{name.upper()} · trung vị {row['median_ms']} ms · chậm nhất {row['max_ms']} ms · lệch tối đa {row['error']:.2f} px")
-        if g['systematic_drift']:
+        if g.get('systematic_drift'):
             lines.append('Bản đồ (dx, dy) theo hàng, đơn vị px. Không tự bù sai số.')
             side = round(g['count'] ** .5)
             pairs = [f"({v['dx']:g},{v['dy']:g})" for v in g['vectors']]
             lines += ['  '.join(pairs[j:j+side]) for j in range(0,len(pairs),side)]
     if record.get('image'):
         lines.extend(image_probe.format_image(record['image']))
+    if record.get('shell'):
+        from .windows_calibration_report import _shell
+        lines.extend(shell_test.describe(_shell(record['shell'])))
     for key, test in record.get('tests', {}).items():
-        lines.append(test['summary'])
+        lines.append(test.get('summary') or ('Đạt' if test.get('ok') else 'Chưa đạt'))
         if key == 'actions' and 'rounds' in test:
             vision = test['rounds']['vision']
             if 'mean_px' in vision:
@@ -173,6 +190,8 @@ def details(record):
 
 
 def show_details(parent, record, extra=()):
+    if not DIAGNOSTICS:
+        return
     import tkinter as tk
     win = tk.Toplevel(parent, bg=BG)
     win.title('MiniSkydive · Chi tiết phép đo')
@@ -184,7 +203,7 @@ def show_details(parent, record, extra=()):
     footer = tk.Frame(win, bg=BG)
     footer.pack(side='bottom', fill='x', padx=p(20), pady=p(12))
     make_button(tk, footer, 'Xuất báo cáo', lambda: export_report(win, record), p).pack(side='left')
-    if record.get('tests', {}).get('ai'):
+    if record.get('tests', {}).get('ai', {}).get('routes'):
         make_button(tk, footer, 'Xem vị trí', lambda: preview.show(win,record['tests']['ai']), p).pack(side='left',padx=p(6))
     make_button(tk, footer, 'Đóng', win.destroy, p, primary=True).pack(side='right')
     scroll = tk.Scrollbar(win)
@@ -267,7 +286,7 @@ class Wizard:
         self.text(head, 'MiniSkydive  /  Thử AI' if self.ai_only else 'MiniSkydive' if self.save else 'MiniSkydive  /  Demo', 13, DIM, True).pack(side='left')
         self.percent = self.text(head, '', 13, DIM)
         self.percent.pack(side='right')
-        if can_export:
+        if can_export and DIAGNOSTICS:
             make_button(tk, head, 'Xuất báo cáo', lambda: export_report(self.root, self.record), p,
                         pady=p(2), padx=p(9)).pack(side='right', padx=p(14))
         track = tk.Frame(self.body, height=p(5), bg=RULE)
@@ -408,7 +427,7 @@ class Wizard:
         if self.paused:
             self.waiting = lambda: self.stage(i, fn)
             return
-        self.progress(i/8)
+        self.progress((3.5 if i == 3 and self.record.get('shell') else i)/8)
         self.mark(i, 'Đang đo…')
         self.pending = self.root.after(80, fn)
 
@@ -442,13 +461,108 @@ class Wizard:
             self.spec.update(edge=data['edge'], quality=data['quality'])
         self.record['mode'] = 'precision' if self.level == 'advanced' or self.strict.get() else 'standard'
         self.mark(2, f"{self.spec['edge']} px · JPEG {self.spec['quality']}")
+        if self.level == 'quick':
+            return self.stage(3, self.board)
+        if self.paused:
+            self.waiting = self.shell_intro
+        else:
+            self.shell_intro()
+
+    def shell_intro(self):
+        self.page('Hiệu chuẩn nhận diện giao diện',
+                  'Mini thử tối đa 3 cấu hình trên ảnh mẫu rồi kiểm chứng bằng bố cục khác. Không gọi AI hoặc bấm chuột.', .375)
+        mon = self.monitors[0]
+        self.row('Màn hình chính', f"{mon['width']} × {mon['height']} · {mon['dpi_pct']}%")
+        self.row('Ảnh ban đầu', f"{self.spec['edge']} px · JPEG {self.spec['quality']}")
+        self.text(self.body, 'Đo riêng icon Desktop, ứng dụng trên thanh tác vụ và khay hệ thống (kể cả đồng hồ). '
+                  'Điểm mẫu không đảm bảo tìm đúng trên nền thật.', 14, wraplength=self.p(540)).pack(anchor='w', pady=self.p(12))
+        sparse = self.tk.BooleanVar(master=self.root, value=False)
+        self.check(self.body, 'Máy có ít biểu tượng (một cột hoặc chỉ 3 ứng dụng trên thanh tác vụ)', sparse)
+        self.status.config(text='Ảnh nét hơn có thể tăng độ trễ và chi phí AI. Bạn chọn có áp dụng hay không trước khi kiểm tra tọa độ.')
+        self.foot('Bỏ qua', lambda: self.shell_next(False))
+        self.foot('Bắt đầu đo', lambda: self.shell_start(sparse.get()), True)
+
+    def shell_start(self, sparse):
+        self.page('Đang thử nhận diện', 'Chỉ dùng ảnh mẫu trên máy. Esc để thoát thiết lập.', .375)
+        value = self.row('Nhận diện biểu tượng', 'Đang chuẩn bị…')
+        size = tuple(self.spec['display'][2:4])
+        dpi = self.monitors[0]['dpi']
+        def progress(i, n):
+            value.config(text='Kiểm chứng trên mẫu mới' if i == n else f'Cấu hình {i}/3')
+            self.progress((3 + (i-1)/(n*2))/8)
+        def done(data):
+            self.record['shell'] = data or dict(status='failed', rounds=[])
+            self.shell_result()
+        self.worker(lambda report: shell_test.evaluate(size, dpi, self.record['image'], self.closing,
+                                                      report, sparse=sparse), done, progress)
+
+    def shell_result(self, note=''):
+        data = self.record['shell']
+        selected = shell_test.selection(data)
+        self.page('Nhận diện · ' + shell_test.STATES[data['status']],
+                  'Đúng / tổng số trên ảnh mẫu. Điểm thừa tính riêng, không bù cho điểm thiếu.', .43, can_export=True)
+        for i, row in enumerate(data['rounds'] + ([data['validation']] if 'validation' in data else [])):
+            label = 'Mẫu mới' if i == len(data['rounds']) else f'Lượt {i+1}'
+            scores = ' · '.join(f"{n} {row[k]['hits']}/{row[k]['total']}" for n,k in
+                                zip(('Desktop','App','Khay'), shell_test.GROUPS))
+            self.row(f"{label} · {shell_test.NAMES[row['mode']]}", scores + f" · Dư {sum(row[k]['extra'] for k in shell_test.GROUPS)}")
+        if selected:
+            self.row('Đề xuất', f"{selected['edge']} px · JPEG {selected['quality']} · {shell_test.NAMES[selected['mode']]}")
+            if self.save and data['review'] == 'not_run':
+                self.foot('Thử màn hình thật…', self.shell_preview)
+            self.foot('Giữ ban đầu', lambda: self.shell_next(False))
+            self.foot('Dùng đề xuất', lambda: self.shell_next(True), True)
+        else:
+            self.foot('Tiếp tục', lambda: self.shell_next(False), True)
+        self.status.config(text=note or ('Chưa lưu. Ảnh lớn hơn có thể tăng phí AI. Không tự bấm theo điểm dò.' if selected else
+            'Giữ ảnh ban đầu, không bật bộ dò mới. Kiểm tra tọa độ và chuột vẫn bắt buộc như cũ.'))
+
+    def shell_preview(self):
+        from tkinter import messagebox
+        from .windows_shell_preview import show
+        if not messagebox.askokcancel('Chụp màn hình chính một lần',
+                'Mini sẽ ẩn sau khi bạn đồng ý và chụp sau 4 giây. Hãy để lộ Desktop, đóng nội dung riêng tư. '
+                'Ảnh có thể gồm thông báo và cửa sổ khác. Chỉ xem trong RAM, không lưu, không gửi AI, không bấm.',
+                parent=self.root, default='cancel'):
+            return
+        def reviewed(answer):
+            if answer is False:
+                self.record['shell'].update(review='rejected', status='declined')
+            elif answer is True:
+                self.record['shell']['review'] = 'confirmed'
+            self.shell_result('Bạn đã xác nhận các điểm trên ảnh.' if answer is True else
+                              'Đã từ chối đề xuất, giữ ảnh ban đầu.' if answer is False else 'Chưa xác nhận màn hình thật.')
+        show(self, shell_test.selection(self.record['shell']), reviewed)
+
+    def shell_next(self, use):
+        data = self.record.setdefault('shell', dict(status='skipped', rounds=[]))
+        choice = shell_test.selection(data)
+        if use and choice:
+            data['applied'] = True
+            if (choice['edge'], choice['quality']) != (self.spec['edge'], self.spec['quality']):
+                self.page('Đo lại ảnh đã chọn', 'Kiểm tra độ nét trước khi đo lưới tọa độ.', .44)
+                size = tuple(self.spec['display'][2:4])
+                return self.worker(lambda: image_probe.evaluate(size, self.level, self.record['hardware'],
+                                   self.closing, manual=(choice['edge'], choice['quality'])), self.shell_board)
+        elif choice:
+            data['status'] = 'declined'
+        self.shell_board(self.record['image'])
+
+    def shell_board(self, image):
+        if not image:
+            return self.failed('Không xác minh được cấu hình ảnh. Hãy thử lại.')
+        self.record['image'] = image
+        self.spec.update(edge=image['edge'], quality=image['quality'])
+        self.overview()
+        self.mark(2, f"{self.spec['edge']} px · JPEG {self.spec['quality']}")
         self.stage(3, self.board)
 
     def board(self):
         idx = len(self.record['measurements'])
         mon = self.monitors[idx]
         attempt = dict(monitor=idx+1, count=self.points, status='setup', passes=[])
-        self.record.setdefault('grid_checks', []).append(attempt)
+        if DIAGNOSTICS:
+            self.record.setdefault('grid_checks', []).append(attempt)
         bounds = tuple(mon[k] for k in ('left','top','width','height'))
         left, y0, w, h = bounds
         if display() != self.spec['display']:
@@ -496,13 +610,14 @@ class Wizard:
             self.mark(3, f'{self.points} điểm × {idx+1} màn hình')
             self.stage(4, self.actions)
         def progress(i, n):
-            self.progress((3+(idx+i/n)/len(self.monitors))/8)
+            share = (idx+i/n)/len(self.monitors)
+            self.progress((3.5+share/2 if self.record.get('shell') else 3+share)/8)
             canvas.itemconfigure(hint, text=f'Màn {idx+1} · {self.points} điểm · lượt {i}/{n} · Esc để hủy')
         def capture():
             if not valid():
                 return done(None)
             self.worker(lambda report: benchmark(self.spec, lambda f,b: grid.measure_grid(f,b,self.points),
-                            lost, monitor=bounds, progress=report, diagnostics=attempt['passes']), done, progress)
+                            lost, monitor=bounds, progress=report, diagnostics=attempt['passes'] if DIAGNOSTICS else None), done, progress)
         top.bind('<Destroy>', lambda _: lost.set())
         self.pending = self.root.after(420, capture)
 
@@ -545,13 +660,16 @@ class Wizard:
             divider(self.tk,self.body)
         self.status.config(text=message or 'Không gửi màn hình cho AI khi hiệu chuẩn. Mỗi yêu cầu thử có thể tính phí.')
         self.foot('Đo lại 3 vòng',self.retry_actions)
-        self.foot('Xem chi tiết',lambda: show_details(self.root,self.record))
+        if DIAGNOSTICS:
+            self.foot('Xem chi tiết',lambda: show_details(self.root,self.record))
         self.foot('Xác minh',self.verify,True)
 
     def complete(self,key,data):
         if self.closing.is_set():
             return
         result = data or {'ok':False,'summary':'Không chạy được bài thử.'}
+        if key == 'ai' and not DIAGNOSTICS:
+            result = {'ok': result['ok'], 'summary': result['summary']}
         self.record['tests'][key] = result
         self.options(result['summary'])
 
@@ -567,6 +685,8 @@ class Wizard:
         self.worker(lambda: probe(hwnd),lambda data: self.complete('uia',data))
 
     def vision_only(self):
+        if not DIAGNOSTICS:
+            return
         self.ai_only = True
         self.root.title('MiniSkydive · Thử riêng AI')
         self.record = {'tests': {}, 'scope': 'ai_only'}
@@ -598,7 +718,8 @@ class Wizard:
         from tkinter import messagebox
         self.page('Thử thị giác AI', 'Chỉ gửi PNG tạo sẵn. Không gửi màn hình, không bấm chuột, không tự chuyển dịch vụ.',
                   0 if self.ai_only else .69)
-        self.foot('Xem ảnh mẫu', lambda: preview.show(self.root))
+        if DIAGNOSTICS:
+            self.foot('Xem ảnh mẫu', lambda: preview.show(self.root))
         if not routes:
             self.text(self.body, 'Không tìm thấy dịch vụ phù hợp trong hồ sơ Windows. Kiểm tra khóa AI trong Mini rồi mở lại bài thử.',
                       wraplength=self.p(535)).pack(anchor='w')
@@ -677,13 +798,18 @@ class Wizard:
         self.row('Chụp và nén ảnh tĩnh',f"{'DXGI' if backend == 'dxgi' else 'MSS/GDI'} · {rec['stats'][backend]['median_ms']} ms")
         for name, score in actions_probe.scores(action):
             self.row(name, score)
-        self.row('Ảnh dùng khi mở Mini', f"{self.spec['edge']} px · JPEG {self.spec['quality']}")
+        shell_info = ' · ' + shell_test.STATES[rec['shell']['status']] if rec.get('shell') else ''
+        self.row('Ảnh dùng khi mở Mini', f"{self.spec['edge']} px · JPEG {self.spec['quality']}" + shell_info)
         ai = rec['tests'].get('ai')
         self.row('Kiểm tra AI', ai['summary'] if ai else 'Không chạy')
         note = f'{failed} bài bổ sung chưa đạt. ' if failed else ''
-        self.status.config(text=note+('Ưu tiên chuột riêng để không chiếm con trỏ. Ứng dụng khác có thể bỏ qua. Không tự đổi chế độ.' if self.save else 'Demo: không lưu hồ sơ, không gọi AI, không mở trợ lý.'))
+        if ai and not ai.get('ok'):
+            self.status.config(text='AI chưa đạt bài thử. Vị trí dự đoán có thể sai dù chuột đã hiệu chuẩn. Hãy kiểm tra trước khi cho phép thao tác.', fg=ERROR)
+        else:
+            self.status.config(text=note+('Ưu tiên chuột riêng để không chiếm con trỏ. Ứng dụng khác có thể bỏ qua. Không tự đổi chế độ.' if self.save else 'Demo: không lưu hồ sơ, không gọi AI, không mở trợ lý.'))
         self.foot('Làm lại',self.intro)
-        self.foot('Xem chi tiết',lambda: show_details(self.root,rec))
+        if DIAGNOSTICS:
+            self.foot('Xem chi tiết',lambda: show_details(self.root,rec))
         self.foot('Quay lại', self.options)
         self.foot('Lưu và mở Mini' if self.save else 'Đóng demo', self.accept,True)
 
