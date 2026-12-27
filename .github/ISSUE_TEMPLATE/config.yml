@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing Guide
+    url: https://github.com/YIZ006/MiniSkydive-support-VN/blob/main/CONTRIBUTING.md
+    about: Read branch, testing, and PR guidelines before contributing.

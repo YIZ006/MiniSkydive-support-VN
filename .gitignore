@@ -1,0 +1,47 @@
+# Python / virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Tooling / temp caches
+.unslop-anything/
+.DS_Store
+
+# Runtime logs, recordings & session history
+runs/
+*.log
+.env
+.env.*
+!.env.example
+*.dpapi
+*.pfx
+*.key
+*.pem
+/settings.json
+/config.local.toml
+/windows/settings.json
+*.msi
+*.msi.sha256
+*.spec
+*.bak
+*.tmp
+Thumbs.db
+Desktop.ini
+
+# Release archives & native Rust build caches
+/build/
+/native/target/
+/src/skydive_agent/miniskydive_native.dll
+/src/skydive_agent/mini_desktop.dll
+/src/skydive_agent/mini_fishing.dll
+dist/
+*.zip
+
+# Local downloaded ASR/VAD weights
+models/
