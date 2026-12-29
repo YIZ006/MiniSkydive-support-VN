@@ -10,7 +10,14 @@ Trợ lý trên màn hình Windows 10/11 x64. Gõ yêu cầu hoặc nói tiếng
 
 Trong **Plugins → View installation → Git repository**, nhập `https://github.com/YIZ006/MiniSkydive-support-VN.git` sau khi bản có bundle được đẩy lên GitHub. Bật plugin, mở phiên mới và yêu cầu gọi `miniskydive_status`.
 
-Plugin chỉ tìm trình khởi chạy MCP trên `PATH` của Harness. Nếu Python nằm trong `.venv` riêng, plugin có thể báo không tìm thấy dù đã cài. Plugin không cài ứng dụng, không tự kết nối MCP và không điều khiển màn hình. Nếu cấu hình MCP riêng, chỉ dùng đường dẫn tuyệt đối tới bản tin cậy vì máy chủ có thể đọc màn hình và thao tác chuột, bàn phím.
+Bản plugin **1.1.0 cho Windows x64** cần gói có sẵn `plugin/deepseek/bin/miniskydive-mcp.exe`. Không cần Python, sửa PATH hay mở MiniSkydive VN. Bản 1.0.0 chỉ kiểm tra PATH, cần cập nhật. Nếu nguồn Git chưa chứa EXE, dùng gói đã build thay vì cài từ Git. Nhà phát triển có thể chạy `./plugin/deepseek/build.ps1` từ repo có `.venv` với các phụ thuộc dự án và PyInstaller để tạo gói trong `dist` (cần npm).
+
+- `miniskydive_status`: chạy MCP đi kèm, kiểm tra kết nối và danh sách công cụ; không chụp ảnh.
+- `miniskydive_open`: mở `notepad`, `calc` hoặc `mspaint`.
+- `miniskydive_screenshot`: gửi ảnh màn hình vào phiên; cần model hỗ trợ ảnh.
+- `miniskydive_action`: một lệnh `click X Y`, `move X Y` theo pixel ảnh hoặc `type "Xin chào"` (tối đa 180 ký tự, không xuống dòng, dấu nháy kép bên trong hay gạch chéo ngược).
+
+Ngoài kiểm tra trạng thái, mỗi lệnh cần xác nhận Windows (mặc định Không). Ảnh có thể tới nhà cung cấp AI, nội dung nhập có thể lưu trong lịch sử. Không gửi bí mật. Thao tác có thể chụp ảnh nội bộ và nhắm sai nếu tiêu điểm hoặc bố cục thay đổi. Không thử lại khi chưa biết lệnh trước đã chạy chưa. Chỉ dùng gói tin cậy: EXE chưa ký có thể bị Windows chặn. Mỗi lệnh khởi động máy chủ riêng, có độ trễ; không hỗ trợ điều khiển nền liên tục.
 
 ## Bắt đầu
 

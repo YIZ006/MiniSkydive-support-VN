@@ -1,25 +1,56 @@
-import { statSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'miniskydive-vn'
 export const inject = ['tools']
+const exe = fileURLToPath(new URL('./bin/miniskydive-mcp.exe', import.meta.url))
+const definitions = [
+  ['status', 'Check the bundled Windows MCP server and list tools. No desktop access.'],
+  ['screenshot', 'Capture screen with local approval. Image may be sent to the model.'],
+  ['open', 'Open a permitted Windows app after local approval.', 'app', 'notepad, calc or mspaint'],
+  ['action', 'One approved action on current Windows desktop. Never enter secrets. No automatic retries.', 'command', 'click X Y or move X Y in screenshot pixels, or type "text" (one line, max 180 characters)'],
+]
 
-export function apply(ctx) {
-  ctx.tools.register({
-    name: 'miniskydive_status',
-    description: 'Check for the MiniSkydive MCP launcher on PATH without starting it or accessing the desktop.',
-    parameters: {},
-    output: {
-      schema: { type: 'string' },
-      render: (_, text) => [{ type: 'text', text }],
-    },
-    async execute() {
-      const exe = process.platform === 'win32' ? 'skydive-agent-mcp.exe' : 'skydive-agent-mcp'
-      const found = (process.env.PATH ?? '').split(delimiter).some(dir => {
-        if (!isAbsolute(dir)) return false
-        try { return statSync(join(dir, exe)).isFile() } catch { return false }
-      })
-      return found ? `${exe} found on PATH; MCP connection not tested.` : `${exe} not found on Harness PATH. Check the MiniSkydive Python environment.`
-    },
+async function request(operation, args) {
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64')
+  const messages = [
+    { id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name, version: '1.1.0' } } },
+    { method: 'notifications/initialized' },
+    { id: 2, method: 'tools/list' },
+  ]
+  if (operation !== 'status') messages.push({ id: 3, method: 'tools/call', params: { name: `computer_${operation}`, arguments: args } })
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(exe, [], { windowsHide: true, maxBuffer: 12 * 1024 * 1024, timeout: 120000 }, (err, text) => err ? reject(err) : resolve(text))
+    child.stdin.on('error', reject)
+    child.stdin.end(messages.map(msg => JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n').join(''))
   })
+  const replies = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
+  const result = id => {
+    const reply = replies.find(r => r.id === id)
+    if (!reply?.result) throw Error(reply?.error?.message ?? 'Missing MCP response')
+    return reply.result
+  }
+  const server = result(1).serverInfo
+  const tools = result(2).tools.map(t => t.name)
+  if (operation === 'status') return `${server.name} ready (bundled Windows MCP): ${tools.join(', ')}`
+  const answer = result(3)
+  if (answer.isError) throw Error(answer.content[0].text)
+  return JSON.stringify(answer.content)
+}
+
+let busy = false
+export function apply(ctx) {
+  for (const [op, description, field, hint] of definitions) {
+    ctx.tools.register({
+      name: `miniskydive_${op}`, description,
+      parameters: field ? { [field]: { type: 'string', required: true, description: hint } } : {},
+      output: { schema: { type: 'string' }, render: (_, value) => op === 'status' ? [{ type: 'text', text: value }] : JSON.parse(value) },
+      async execute(args) {
+        if (busy) throw Error('MiniSkydive is awaiting a previous request. Do not retry automatically.')
+        busy = true
+        try { return await request(op, field ? { [field]: args[field] } : {}) }
+        finally { busy = false }
+      },
+    })
+  }
 }
