@@ -11,10 +11,30 @@ const definitions = [
   ['action', 'One approved action on current Windows desktop. Never enter secrets. No automatic retries.', 'command', 'click X Y or move X Y in screenshot pixels, or type "text" (one line, max 180 characters)'],
 ]
 
-async function request(operation, args) {
+// Harness model requests use durable attachment references, not MCP base64 blocks.
+export async function toHarnessContent(content, ctx) {
+  const blocks = []
+  for (const part of content) {
+    if (part.type === 'text') blocks.push({ type: 'text', text: part.text })
+    else if (part.type === 'image') {
+      try {
+        const attachment = await ctx.attachments.saveImage({
+          data: Buffer.from(part.data, 'base64'), mediaType: part.mimeType,
+        })
+        if (!attachment?.attachmentId) throw Error('Missing image reference')
+        blocks.push({ type: 'image', attachment })
+      } catch {
+        blocks.push({ type: 'text', text: 'Harness could not store the screenshot. No image attached. Do not retry automatically.' })
+      }
+    }
+  }
+  return blocks
+}
+
+async function request(operation, args, ctx) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64')
   const messages = [
-    { id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name, version: '1.1.0' } } },
+    { id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name, version: '1.1.1' } } },
     { method: 'notifications/initialized' },
     { id: 2, method: 'tools/list' },
   ]
@@ -35,7 +55,7 @@ async function request(operation, args) {
   if (operation === 'status') return `${server.name} ready (bundled Windows MCP): ${tools.join(', ')}`
   const answer = result(3)
   if (answer.isError) throw Error(answer.content[0].text)
-  return JSON.stringify(answer.content)
+  return JSON.stringify(await toHarnessContent(answer.content, ctx))
 }
 
 let busy = false
@@ -48,7 +68,7 @@ export function apply(ctx) {
       async execute(args) {
         if (busy) throw Error('MiniSkydive is awaiting a previous request. Do not retry automatically.')
         busy = true
-        try { return await request(op, field ? { [field]: args[field] } : {}) }
+        try { return await request(op, field ? { [field]: args[field] } : {}, ctx) }
         finally { busy = false }
       },
     })

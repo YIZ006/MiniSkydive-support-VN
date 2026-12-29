@@ -10,7 +10,9 @@ Trợ lý trên màn hình Windows 10/11 x64. Gõ yêu cầu hoặc nói tiếng
 
 Trong **Plugins → View installation → Git repository**, nhập `https://github.com/YIZ006/MiniSkydive-support-VN.git` sau khi bản có bundle được đẩy lên GitHub. Bật plugin, mở phiên mới và yêu cầu gọi `miniskydive_status`.
 
-Bản plugin **1.1.0 cho Windows x64** cần gói có sẵn `plugin/deepseek/bin/miniskydive-mcp.exe`. Không cần Python, sửa PATH hay mở MiniSkydive VN. Bản 1.0.0 chỉ kiểm tra PATH, cần cập nhật. Nếu nguồn Git chưa chứa EXE, dùng gói đã build thay vì cài từ Git. Nhà phát triển có thể chạy `./plugin/deepseek/build.ps1` từ repo có `.venv` với các phụ thuộc dự án và PyInstaller để tạo gói trong `dist` (cần npm).
+Từ 1.1.1, ảnh được lưu dưới dạng tệp đính kèm của Harness và có thể tồn tại trong lịch sử. Nếu phiên cũ bị `TRANSPORT` sau khi chụp ảnh, mở phiên mới sau khi cập nhật; bản sửa không thay đổi lịch sử cũ.
+
+Bản plugin **1.1.1 cho Windows x64** cần gói có sẵn `plugin/deepseek/bin/miniskydive-mcp.exe`. Không cần Python, sửa PATH hay mở MiniSkydive VN. Bản 1.0.0 chỉ kiểm tra PATH, cần cập nhật. Nếu nguồn Git chưa chứa EXE, dùng gói đã build thay vì cài từ Git. Nhà phát triển có thể chạy `./plugin/deepseek/build.ps1` từ repo có `.venv` với các phụ thuộc dự án và PyInstaller để tạo gói trong `dist` (cần npm).
 
 - `miniskydive_status`: chạy MCP đi kèm, kiểm tra kết nối và danh sách công cụ; không chụp ảnh.
 - `miniskydive_open`: mở `notepad`, `calc` hoặc `mspaint`.
