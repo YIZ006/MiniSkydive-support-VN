@@ -6,6 +6,12 @@ Trợ lý trên màn hình Windows 10/11 x64. Gõ yêu cầu hoặc nói tiếng
 
 [**Tải MiniSkydive.exe**](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest/download/MiniSkydive.exe) · [Bản phát hành](https://github.com/YIZ006/MiniSkydive-support-VN/releases/latest) · [Hướng dẫn Windows](docs/windows.md)
 
+## DeepSeek Harness
+
+Trong **Plugins → View installation → Git repository**, nhập `https://github.com/YIZ006/MiniSkydive-support-VN.git` sau khi bản có bundle được đẩy lên GitHub. Bật plugin, mở phiên mới và yêu cầu gọi `miniskydive_status`.
+
+Plugin chỉ tìm trình khởi chạy MCP trên `PATH` của Harness. Nếu Python nằm trong `.venv` riêng, plugin có thể báo không tìm thấy dù đã cài. Plugin không cài ứng dụng, không tự kết nối MCP và không điều khiển màn hình. Nếu cấu hình MCP riêng, chỉ dùng đường dẫn tuyệt đối tới bản tin cậy vì máy chủ có thể đọc màn hình và thao tác chuột, bàn phím.
+
 ## Bắt đầu
 
 1. Lưu EXE trong thư mục có quyền ghi và mở trực tiếp. Python và bộ tăng tốc ảnh Rust đã được đóng gói. [Kiểm tra SHA-256](docs/windows.md) trước khi chạy.

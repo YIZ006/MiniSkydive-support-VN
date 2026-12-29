@@ -1,0 +1,10 @@
+{
+  "name": "dsh-plugin-miniskydive-vn",
+  "version": "1.0.0",
+  "description": "MiniSkydive VN — check whether the local computer-use MCP launcher is on PATH.",
+  "license": "Apache-2.0",
+  "repository": "github:YIZ006/MiniSkydive-support-VN",
+  "main": "./plugin/deepseek/index.mjs",
+  "files": ["plugin/deepseek/index.mjs", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
